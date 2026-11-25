@@ -1,0 +1,7 @@
+../Drivers/STORAGE/storage.c:7:18:Storage_Init	8	static
+../Drivers/STORAGE/storage.c:22:18:Storage_WriteFile	584	static
+../Drivers/STORAGE/storage.c:48:18:Storage_AppendFile	584	static
+../Drivers/STORAGE/storage.c:76:18:Storage_ReadFile	584	static
+../Drivers/STORAGE/storage.c:102:18:Storage_DeleteFile	16	static
+../Drivers/STORAGE/storage.c:112:18:Storage_FileExists	296	static
+../Drivers/STORAGE/storage.c:124:18:Storage_FileSize	296	static

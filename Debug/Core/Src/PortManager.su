@@ -1,0 +1,15 @@
+../Core/Src/PortManager.c:200:6:PortManager_Init	16	static
+../Core/Src/PortManager.c:225:6:PortManager_RegisterPort	72	static
+../Core/Src/PortManager.c:525:25:PortManager_FindPortByUart	24	static
+../Core/Src/PortManager.c:551:13:PortManager_UpdatePending	24	static
+../Core/Src/PortManager.c:580:13:PortManager_SelectCommand	24	static
+../Core/Src/PortManager.c:607:13:PortManager_StartCommand	32	static
+../Core/Src/PortManager.c:766:13:PortManager_ScanTerminator	24	static
+../Core/Src/PortManager.c:819:13:PortManager_AbortTransaction	24	static
+../Core/Src/PortManager.c:866:13:PortManager_ReleaseCommand	24	static
+../Core/Src/PortManager.c:913:13:PortManager_ProcessPort	32	static
+../Core/Src/PortManager.c:1107:6:HAL_UART_TxCpltCallback	24	static
+../Core/Src/PortManager.c:1130:6:HAL_UART_RxCpltCallback	32	static
+../Core/Src/PortManager.c:1180:6:HAL_UARTEx_RxEventCallback	48	static
+../Core/Src/PortManager.c:1379:6:HAL_UART_ErrorCallback	24	static
+../Core/Src/PortManager.c:1413:6:PortManager_Process	24	static

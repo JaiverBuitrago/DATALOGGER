@@ -1,0 +1,5 @@
+../Drivers/FatFs/diskio.c:19:9:disk_status	16	static
+../Drivers/FatFs/diskio.c:36:9:disk_initialize	16	static
+../Drivers/FatFs/diskio.c:63:9:disk_read	24	static
+../Drivers/FatFs/diskio.c:101:9:disk_write	24	static
+../Drivers/FatFs/diskio.c:139:9:disk_ioctl	16	static

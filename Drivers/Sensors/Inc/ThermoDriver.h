@@ -1,0 +1,46 @@
+#ifndef THERMO_DRIVER_H
+#define THERMO_DRIVER_H
+
+#include "SensorDriver.h"
+#include <stdint.h>
+
+/*
+ * Descriptores independientes para cada modelo Thermo.
+ *
+ * INITCMD y ENDCMD no se manejan como campos separados:
+ * cada comando TX ya contiene todos sus bytes en txData.
+ */
+
+extern const SensorDriver_t Thermo43C_Driver;
+extern const SensorDriver_t Thermo42C_Driver;
+extern const SensorDriver_t Thermo48C_Driver;
+extern const SensorDriver_t Thermo48I_Driver;
+extern const SensorDriver_t Thermo49C_Driver;
+extern const SensorDriver_t Thermo49I_Driver;
+
+/*
+ * Inicializa las estructuras internas del driver.
+ * Debe llamarse después de Storage_Init() y antes de
+ * comenzar a procesar respuestas.
+ */
+void ThermoDriver_Init(void);
+
+/*
+ * Procesa como máximo un registro CSV por llamada.
+ * Debe llamarse desde el while(1), fuera de callbacks e ISR.
+ */
+void ThermoDriver_StorageProcess(void);
+
+/* Contadores de diagnóstico del driver. */
+typedef struct
+{
+    uint32_t invalidResponseCount;
+    uint32_t queueOverflowCount;
+    uint32_t formatErrorCount;
+    uint32_t storageErrorCount;
+    uint32_t recordsWritten;
+} ThermoDriver_Diagnostics_t;
+
+const ThermoDriver_Diagnostics_t *ThermoDriver_GetDiagnostics(void);
+
+#endif /* THERMO_DRIVER_H */

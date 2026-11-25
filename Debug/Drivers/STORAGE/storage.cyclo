@@ -1,0 +1,7 @@
+../Drivers/STORAGE/storage.c:7:18:Storage_Init	3
+../Drivers/STORAGE/storage.c:22:18:Storage_WriteFile	5
+../Drivers/STORAGE/storage.c:48:18:Storage_AppendFile	5
+../Drivers/STORAGE/storage.c:76:18:Storage_ReadFile	4
+../Drivers/STORAGE/storage.c:102:18:Storage_DeleteFile	2
+../Drivers/STORAGE/storage.c:112:18:Storage_FileExists	2
+../Drivers/STORAGE/storage.c:124:18:Storage_FileSize	2
