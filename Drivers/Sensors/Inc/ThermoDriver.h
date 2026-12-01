@@ -2,6 +2,7 @@
 #define THERMO_DRIVER_H
 
 #include "SensorDriver.h"
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
@@ -24,6 +25,9 @@ extern const SensorDriver_t Thermo49I_Driver;
  * comenzar a procesar respuestas.
  */
 void ThermoDriver_Init(void);
+
+void ThermoDriver_InvalidateHeaders(void);
+bool ThermoDriver_IsQueueEmpty(void);
 
 /*
  * Fuerza el cálculo y encolado de los promedios parciales acumulados

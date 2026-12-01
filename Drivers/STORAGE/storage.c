@@ -129,6 +129,29 @@ Storage_Status_t Storage_Init(void)
     return STORAGE_OK;
 }
 
+void Storage_DeInit(void)
+{
+    (void)f_mount(NULL, "", 0);
+}
+
+Storage_Status_t Storage_Remount(void)
+{
+    /* Desmontar primero cualquier instancia previa en FatFs */
+    (void)f_mount(NULL, "", 0);
+
+    if (SD_Init() != SD_OK)
+    {
+        return STORAGE_SD_ERROR;
+    }
+
+    if (f_mount(&fs, "", 1) != FR_OK)
+    {
+        return STORAGE_MOUNT_ERROR;
+    }
+
+    return STORAGE_OK;
+}
+
 Storage_Status_t Storage_WriteFile(const char *filename,
                                    const void *data,
                                    UINT size)

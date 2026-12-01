@@ -2,9 +2,11 @@
 ../Drivers/STORAGE/storage.c:42:6:Storage_GetDateTime	24	static
 ../Drivers/STORAGE/storage.c:85:6:Storage_GetCsvTimestamp	64	static
 ../Drivers/STORAGE/storage.c:115:18:Storage_Init	8	static
-../Drivers/STORAGE/storage.c:132:18:Storage_WriteFile	624	static
-../Drivers/STORAGE/storage.c:158:18:Storage_AppendFile	624	static
-../Drivers/STORAGE/storage.c:186:18:Storage_ReadFile	624	static
-../Drivers/STORAGE/storage.c:212:18:Storage_DeleteFile	16	static
-../Drivers/STORAGE/storage.c:222:18:Storage_FileExists	304	static
-../Drivers/STORAGE/storage.c:234:18:Storage_FileSize	304	static
+../Drivers/STORAGE/storage.c:132:6:Storage_DeInit	8	static
+../Drivers/STORAGE/storage.c:137:18:Storage_Remount	8	static
+../Drivers/STORAGE/storage.c:155:18:Storage_WriteFile	624	static
+../Drivers/STORAGE/storage.c:181:18:Storage_AppendFile	624	static
+../Drivers/STORAGE/storage.c:209:18:Storage_ReadFile	624	static
+../Drivers/STORAGE/storage.c:235:18:Storage_DeleteFile	16	static
+../Drivers/STORAGE/storage.c:245:18:Storage_FileExists	304	static
+../Drivers/STORAGE/storage.c:257:18:Storage_FileSize	304	static

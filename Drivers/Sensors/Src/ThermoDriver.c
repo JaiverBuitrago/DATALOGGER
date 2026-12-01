@@ -801,6 +801,17 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
 }
 
 
+void ThermoDriver_InvalidateHeaders(void)
+{
+    memset(thermoHeaderReady, 0, sizeof(thermoHeaderReady));
+}
+
+bool ThermoDriver_IsQueueEmpty(void)
+{
+    return (thermoQueueCount == 0U);
+}
+
+
 /* =========================================================
  * Fecha y hora CSV obtenidas desde Storage (DS3231 + SysTick)
  * ========================================================= */
@@ -1561,27 +1572,29 @@ void ThermoDriver_StorageProcess(void)
     record = &thermoCsvQueue[thermoQueueHead];
 
     if (!Thermo_EnsureCsvHeader(record->model))
-    {
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        return;
-    }
+	{
+		thermoStorageLastAttempt = currentTick;
+		thermoStorageRetryPending = true;
+		ThermoDriver_InvalidateHeaders();
+		(void)Storage_Remount();
+		return;
+	}
 
-    status = Storage_AppendFile(
-        thermoModelInfo[record->model].filename,
-        record->line,
-        (UINT)record->length
-    );
+	status = Storage_AppendFile(
+		thermoModelInfo[record->model].filename,
+		record->line,
+		(UINT)record->length
+	);
 
-    if (status != STORAGE_OK)
-    {
-        thermoDiagnostics.storageErrorCount++;
-
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-
-        return;
-    }
+	if (status != STORAGE_OK)
+	{
+		thermoDiagnostics.storageErrorCount++;
+		thermoStorageLastAttempt = currentTick;
+		thermoStorageRetryPending = true;
+		ThermoDriver_InvalidateHeaders();
+		(void)Storage_Remount();
+		return;
+	}
 
     thermoQueueHead++;
 

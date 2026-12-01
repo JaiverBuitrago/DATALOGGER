@@ -30,6 +30,8 @@ typedef struct
 } Storage_DateTime_t;
 
 Storage_Status_t Storage_Init(void);
+void             Storage_DeInit(void);
+Storage_Status_t Storage_Remount(void);
 
 Storage_Status_t Storage_WriteFile(const char *filename,
                                    const void *data,

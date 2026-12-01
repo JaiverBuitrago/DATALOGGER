@@ -271,31 +271,43 @@ int main(void)
 
     bool currentAcquisitionState = acquisitionActive;
 
-    if (currentAcquisitionState != lastAcquisitionState)
-    {
-    	if (currentAcquisitionState)
+    static bool sdSafeToRemove = false;
+
+	if (currentAcquisitionState != lastAcquisitionState)
+	{
+		if (currentAcquisitionState)
 		{
-			/* Transición PAUSA -> ACTIVO: disparo inmediato con protección anti-spam */
+			/* Transición PAUSA -> ACTIVO: remontar SD por si la cambiaron */
+			sdSafeToRemove = false;
+			ThermoDriver_InvalidateHeaders();
+			(void)Storage_Remount();
+
 			PortManager_OnResume();
 		}
 		else
 		{
-			/* Transición ACTIVO -> PAUSA: guardar promedio parcial acumulado en SD */
+			/* Transición ACTIVO -> PAUSA: forzar promedio parcial */
 			ThermoDriver_ForceFlush();
 		}
 
-        lastAcquisitionState = currentAcquisitionState;
-        UpdateSystemStatusLeds(currentAcquisitionState);
-    }
+		lastAcquisitionState = currentAcquisitionState;
+		UpdateSystemStatusLeds(currentAcquisitionState);
+	}
 
-    if (currentAcquisitionState)
-    {
-        PortManager_Process();
-    }
+	if (currentAcquisitionState)
+	{
+		PortManager_Process();
+	}
 
-    /* Se mantiene activo siempre para vaciar registros pendientes en SD */
-    ThermoDriver_StorageProcess();
+	ThermoDriver_StorageProcess();
 
+	/* Cuando está en pausa y la cola ya se vació a la SD, desmontar limpiamente */
+	if (!currentAcquisitionState && !sdSafeToRemove && ThermoDriver_IsQueueEmpty())
+	{
+		Storage_DeInit();
+		sdSafeToRemove = true;
+		/* Aquí la tarjeta ya está desmontada y es 100% seguro extraerla */
+	}
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
