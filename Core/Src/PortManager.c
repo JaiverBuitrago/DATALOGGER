@@ -64,6 +64,7 @@ typedef struct
     uint32_t lastExecution;
 
     bool pending;
+    bool useBufferB;
 
 } CommandRuntime_t;
 
@@ -93,6 +94,20 @@ typedef struct
     uint32_t rxBlockSize;
 
     uint8_t *activeRxBuffer;
+
+
+    /* Ranura Ping-Pong lista para procesamiento */
+
+    uint8_t *readyRxBuffer;
+
+    uint16_t readyLength;
+
+    void (*readyCallback)(
+        const uint8_t *data,
+        uint16_t length
+    );
+
+    bool processPending;
 
 
     /* Información de recepción y transmisión */
@@ -466,6 +481,8 @@ bool PortManager_RegisterPort(
 
         runtime->pending = false;
 
+        runtime->useBufferB = false;
+
         rxOffset += command->maxResponseSize;
     }
 
@@ -497,6 +514,14 @@ bool PortManager_RegisterPort(
     ports[index].uartErrorCode = HAL_UART_ERROR_NONE;
 
     ports[index].activeRxBuffer = NULL;
+
+    ports[index].readyRxBuffer = NULL;
+
+    ports[index].readyLength = 0U;
+
+    ports[index].readyCallback = NULL;
+
+    ports[index].processPending = false;
 
     ports[index].responseStartTick = 0U;
 
@@ -638,7 +663,8 @@ static void PortManager_StartCommand(
 
 
     if ((config == NULL) ||
-        (runtime->rxBufferA == NULL))
+        (runtime->rxBufferA == NULL) ||
+        (runtime->rxBufferB == NULL))
     {
         port->state = PORT_ERROR;
 
@@ -647,10 +673,12 @@ static void PortManager_StartCommand(
 
 
     /* =====================================================
-     * Preparar recepción y transmisión
+     * Preparar recepción Ping-Pong y transmisión
      * ===================================================== */
 
-    port->activeRxBuffer = runtime->rxBufferA;
+    port->activeRxBuffer = runtime->useBufferB
+        ? runtime->rxBufferB
+        : runtime->rxBufferA;
 
     port->receivedLength = 0U;
 
@@ -1022,7 +1050,7 @@ static void PortManager_ProcessPort(
 
 
         /* -------------------------------------------------
-         * Respuesta disponible
+         * Respuesta disponible (handoff Ping-Pong)
          * ------------------------------------------------- */
 
         case PORT_DATA_READY:
@@ -1030,6 +1058,14 @@ static void PortManager_ProcessPort(
             /* Asegurar que DMA y TX hayan finalizado */
 
             if (!PortManager_AbortTransaction(port))
+            {
+                break;
+            }
+
+
+            /* Esperar si el buffer anterior aún no fue consumido */
+
+            if (port->processPending)
             {
                 break;
             }
@@ -1044,17 +1080,23 @@ static void PortManager_ProcessPort(
                 config = runtime->config;
 
 
-                /* Procesamiento fuera de interrupciones */
-
-                if (config->ProcessResponse != NULL)
+                if ((config->ProcessResponse != NULL) &&
+                    (port->receivedLength > 0U))
                 {
-                    config->ProcessResponse(
-                        port->activeRxBuffer,
-                        port->receivedLength
-                    );
+                    port->readyRxBuffer  = port->activeRxBuffer;
+                    port->readyLength    = port->receivedLength;
+                    port->readyCallback  = config->ProcessResponse;
+                    port->processPending = true;
                 }
+
+
+                /* Alternar buffer A <-> B para la próxima ejecución */
+
+                runtime->useBufferB = !runtime->useBufferB;
             }
 
+
+            /* Liberar UART inmediatamente antes de ejecutar el parser */
 
             PortManager_ReleaseCommand(port);
 
@@ -1434,5 +1476,25 @@ void PortManager_Process(void)
         /* Ejecutar máquina de estados */
 
         PortManager_ProcessPort(port, currentTime);
+
+
+        /* Consumir el buffer Ping-Pong listo mientras la UART ya está libre */
+
+        if (port->processPending)
+        {
+            uint8_t *bufferToProcess = port->readyRxBuffer;
+            uint16_t lengthToProcess = port->readyLength;
+            void (*callback)(const uint8_t *, uint16_t) = port->readyCallback;
+
+            port->processPending = false;
+            port->readyRxBuffer  = NULL;
+            port->readyLength    = 0U;
+            port->readyCallback  = NULL;
+
+            if ((callback != NULL) && (bufferToProcess != NULL))
+            {
+                callback(bufferToProcess, lengthToProcess);
+            }
+        }
     }
 }
