@@ -14,8 +14,8 @@
 #include <limits.h>
 
 /* =========================================================
- * Configuración general
- * ========================================================= */
+- Configuración general
+- ========================================================= */
 
 #define THERMO_COMMAND_PERIOD_MS          5000U
 #define THERMO_COMMAND_TIMEOUT_MS          500U
@@ -25,10 +25,10 @@
 #define THERMO_CSV_LINE_SIZE                 96U
 
 /*
- * Las mediciones de un analizador multigas deben pertenecer
- * al mismo ciclo de adquisición. Si el conjunto queda
- * incompleto durante un período completo, se descarta para
- * evitar combinar datos de ciclos diferentes.
+- Las mediciones de un analizador multigas deben pertenecer
+- al mismo ciclo de adquisición. Si el conjunto queda
+- incompleto durante un período completo, se descarta para
+- evitar combinar datos de ciclos diferentes.
  */
 #define THERMO_COLLECTION_WINDOW_MS       THERMO_COMMAND_PERIOD_MS
 
@@ -43,8 +43,8 @@
 
 
 /* =========================================================
- * Identificación interna de modelos
- * ========================================================= */
+- Identificación interna de modelos
+- ========================================================= */
 
 typedef enum
 {
@@ -72,7 +72,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
     [THERMO_MODEL_43C] =
     {
         "T43C.CSV",
-        "date,SO2,unit\r\n",
+        "timestamp,SO2,unit\r\n",
         1U,
         0x01U
     },
@@ -80,7 +80,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
     [THERMO_MODEL_42C] =
     {
         "T42C.CSV",
-        "date,NO,NO2,NOX,unit\r\n",
+        "timestamp,NO,NO2,NOX,unit\r\n",
         3U,
         (THERMO_GAS_NO_BIT | THERMO_GAS_NO2_BIT | THERMO_GAS_NOX_BIT)
     },
@@ -88,7 +88,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
     [THERMO_MODEL_48C] =
     {
         "T48C.CSV",
-        "date,CO,unit\r\n",
+        "timestamp,CO,unit\r\n",
         1U,
         0x01U
     },
@@ -96,7 +96,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
     [THERMO_MODEL_48I] =
     {
         "T48I.CSV",
-        "date,CO,unit\r\n",
+        "timestamp,CO,unit\r\n",
         1U,
         0x01U
     },
@@ -104,7 +104,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
     [THERMO_MODEL_49C] =
     {
         "T49C.CSV",
-        "date,O3,unit\r\n",
+        "timestamp,O3,unit\r\n",
         1U,
         0x01U
     },
@@ -112,7 +112,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
     [THERMO_MODEL_49I] =
     {
         "T49I.CSV",
-        "date,O3,unit\r\n",
+        "timestamp,O3,unit\r\n",
         1U,
         0x01U
     }
@@ -120,8 +120,8 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
 
 
 /* =========================================================
- * Estado de adquisición multigas
- * ========================================================= */
+- Estado de adquisición multigas
+- ========================================================= */
 
 typedef struct
 {
@@ -138,8 +138,8 @@ static ThermoMeasurementSet_t thermoMeasurementSets[THERMO_MODEL_COUNT];
 
 
 /* =========================================================
- * Cola estática de registros CSV
- * ========================================================= */
+- Cola estática de registros CSV
+- ========================================================= */
 
 typedef struct
 {
@@ -160,8 +160,8 @@ static uint8_t thermoQueueCount = 0U;
 
 
 /* =========================================================
- * Estado de Storage y diagnóstico
- * ========================================================= */
+- Estado de Storage y diagnóstico
+- ========================================================= */
 
 static bool thermoHeaderReady[THERMO_MODEL_COUNT];
 
@@ -172,8 +172,8 @@ static ThermoDriver_Diagnostics_t thermoDiagnostics;
 
 
 /* =========================================================
- * Prototipos internos
- * ========================================================= */
+- Prototipos internos
+- ========================================================= */
 
 static bool Thermo_ParseResponse(
     const uint8_t *data,
@@ -205,15 +205,15 @@ static bool Thermo_FormatConcentration(
     size_t destinationSize
 );
 
-static bool Thermo_GetCsvDate(
+static bool Thermo_GetCsvTimestamp(
     char *destination,
     size_t destinationSize
 );
 
 
 /* =========================================================
- * Utilidades del parser
- * ========================================================= */
+- Utilidades del parser
+- ========================================================= */
 
 static bool Thermo_IsWhitespace(uint8_t character)
 {
@@ -397,8 +397,8 @@ static bool Thermo_ParseNumericToken(
 
 
 /* =========================================================
- * Parser de respuestas Thermo
- * ========================================================= */
+- Parser de respuestas Thermo
+- ========================================================= */
 
 static bool Thermo_ParseResponse(
     const uint8_t *data,
@@ -522,7 +522,7 @@ static bool Thermo_ParseResponse(
         }
 
         /* La línea debe contener exactamente el gas solicitado,
-         * un valor numérico y la unidad ppb.
+- un valor numérico y la unidad ppb.
          */
         if ((token1Length == 0U) ||
             (token2Length == 0U) ||
@@ -564,10 +564,10 @@ static bool Thermo_ParseResponse(
 
 
 /* =========================================================
- * Fecha CSV obtenida desde FatFs
- * ========================================================= */
+- Fecha y hora CSV obtenidas desde FatFs (RTC)
+- ========================================================= */
 
-static bool Thermo_GetCsvDate(
+static bool Thermo_GetCsvTimestamp(
     char *destination,
     size_t destinationSize
 )
@@ -576,6 +576,9 @@ static bool Thermo_GetCsvDate(
     unsigned int year;
     unsigned int month;
     unsigned int day;
+    unsigned int hour;
+    unsigned int minute;
+    unsigned int second;
     int written;
 
     if ((destination == NULL) || (destinationSize == 0U))
@@ -585,12 +588,16 @@ static bool Thermo_GetCsvDate(
 
     fatTime = get_fattime();
 
-    year  = 1980U + (unsigned int)((fatTime >> 25) & 0x7FU);
-    month = (unsigned int)((fatTime >> 21) & 0x0FU);
-    day   = (unsigned int)((fatTime >> 16) & 0x1FU);
+    year   = 1980U + (unsigned int)((fatTime >> 25) & 0x7FU);
+    month  = (unsigned int)((fatTime >> 21) & 0x0FU);
+    day    = (unsigned int)((fatTime >> 16) & 0x1FU);
+    hour   = (unsigned int)((fatTime >> 11) & 0x1FU);
+    minute = (unsigned int)((fatTime >> 5)  & 0x3FU);
+    second = (unsigned int)((fatTime & 0x1FU) * 2U);
 
     if ((month < 1U) || (month > 12U) ||
-        (day < 1U) || (day > 31U))
+        (day < 1U)   || (day > 31U)   ||
+        (hour > 23U) || (minute > 59U) || (second > 59U))
     {
         return false;
     }
@@ -598,19 +605,22 @@ static bool Thermo_GetCsvDate(
     written = snprintf(
         destination,
         destinationSize,
-        "%04u-%02u-%02u",
+        "%04u-%02u-%02u %02u:%02u:%02u",
         year,
         month,
-        day
+        day,
+        hour,
+        minute,
+        second
     );
 
-    return ((written == 10) && ((size_t)written < destinationSize));
+    return ((written == 19) && ((size_t)written < destinationSize));
 }
 
 
 /* =========================================================
- * Formato de concentración CSV
- * ========================================================= */
+- Formato de concentración CSV
+- ========================================================= */
 
 static bool Thermo_FormatConcentration(
     float value,
@@ -684,8 +694,8 @@ static bool Thermo_FormatConcentration(
 
 
 /* =========================================================
- * Encolar una fila CSV completa
- * ========================================================= */
+- Encolar una fila CSV completa
+- ========================================================= */
 
 static bool Thermo_QueueCsvRow(
     ThermoModelId_t model,
@@ -694,7 +704,7 @@ static bool Thermo_QueueCsvRow(
 {
     ThermoCsvRecord_t *record;
 
-    char dateText[11];
+    char timestampText[20];
     char formattedValues[3][20];
 
     int written;
@@ -711,7 +721,7 @@ static bool Thermo_QueueCsvRow(
         return false;
     }
 
-    if (!Thermo_GetCsvDate(dateText, sizeof(dateText)))
+    if (!Thermo_GetCsvTimestamp(timestampText, sizeof(timestampText)))
     {
         thermoDiagnostics.formatErrorCount++;
         return false;
@@ -737,7 +747,7 @@ static bool Thermo_QueueCsvRow(
             record->line,
             sizeof(record->line),
             "%s,%s,ppb\r\n",
-            dateText,
+            timestampText,
             formattedValues[0]
         );
     }
@@ -747,7 +757,7 @@ static bool Thermo_QueueCsvRow(
             record->line,
             sizeof(record->line),
             "%s,%s,%s,%s,ppb\r\n",
-            dateText,
+            timestampText,
             formattedValues[0],
             formattedValues[1],
             formattedValues[2]
@@ -778,8 +788,8 @@ static bool Thermo_QueueCsvRow(
 
 
 /* =========================================================
- * Encolar conjuntos multigas que quedaron completos
- * ========================================================= */
+- Encolar conjuntos multigas que quedaron completos
+- ========================================================= */
 
 static void Thermo_QueueCompletedSets(void)
 {
@@ -807,8 +817,8 @@ static void Thermo_QueueCompletedSets(void)
 
 
 /* =========================================================
- * Procesamiento de una medición individual
- * ========================================================= */
+- Procesamiento de una medición individual
+- ========================================================= */
 
 static void Thermo_ProcessMeasurement(
     ThermoModelId_t model,
@@ -898,8 +908,8 @@ static void Thermo_ProcessMeasurement(
 
 
 /* =========================================================
- * Callbacks específicos por modelo y comando
- * ========================================================= */
+- Callbacks específicos por modelo y comando
+- ========================================================= */
 
 static void Thermo43C_ProcessSO2(
     const uint8_t *data,
@@ -1015,8 +1025,8 @@ static void Thermo49I_ProcessO3(
 
 
 /* =========================================================
- * Tramas TX completas
- * ========================================================= */
+- Tramas TX completas
+- ========================================================= */
 
 /* Thermo 43C */
 static const uint8_t thermo43c_so2_tx[] =
@@ -1066,8 +1076,8 @@ static const uint8_t thermo49i_o3_tx[] =
 
 
 /* =========================================================
- * Descriptores de comandos
- * ========================================================= */
+- Descriptores de comandos
+- ========================================================= */
 
 #define THERMO_COMMAND_CONFIG(txArray, callbackFunction) \
 {                                                        \
@@ -1149,8 +1159,8 @@ static const SensorCommand_t thermo49i_commands[] =
 
 
 /* =========================================================
- * Descriptores independientes de los seis modelos
- * ========================================================= */
+- Descriptores independientes de los seis modelos
+- ========================================================= */
 
 #define THERMO_DRIVER_SERIAL_DEFAULTS          \
     .baudRate   = THERMO_DEFAULT_BAUDRATE,     \
@@ -1226,8 +1236,8 @@ const SensorDriver_t Thermo49I_Driver =
 
 
 /* =========================================================
- * Inicialización pública
- * ========================================================= */
+- Inicialización pública
+- ========================================================= */
 
 void ThermoDriver_Init(void)
 {
@@ -1249,8 +1259,8 @@ void ThermoDriver_Init(void)
 
 
 /* =========================================================
- * Crear/verificar cabecera CSV
- * ========================================================= */
+- Crear/verificar cabecera CSV
+- ========================================================= */
 
 static bool Thermo_EnsureCsvHeader(ThermoModelId_t model)
 {
@@ -1301,8 +1311,8 @@ static bool Thermo_EnsureCsvHeader(ThermoModelId_t model)
 
 
 /* =========================================================
- * Vencimiento de conjuntos multigas incompletos
- * ========================================================= */
+- Vencimiento de conjuntos multigas incompletos
+- ========================================================= */
 
 static void Thermo_ExpireIncompleteSets(uint32_t currentTick)
 {
@@ -1328,8 +1338,8 @@ static void Thermo_ExpireIncompleteSets(uint32_t currentTick)
 
 
 /* =========================================================
- * Servicio público de escritura CSV
- * ========================================================= */
+- Servicio público de escritura CSV
+- ========================================================= */
 
 void ThermoDriver_StorageProcess(void)
 {
@@ -1396,8 +1406,8 @@ void ThermoDriver_StorageProcess(void)
 
 
 /* =========================================================
- * Diagnóstico público
- * ========================================================= */
+- Diagnóstico público
+- ========================================================= */
 
 const ThermoDriver_Diagnostics_t *ThermoDriver_GetDiagnostics(void)
 {
