@@ -26,6 +26,7 @@ Core/Src \
 Core/Startup \
 Drivers/BSP/STM32H5xx_Nucleo \
 Drivers/FatFs \
+Drivers/RTC_I2C \
 Drivers/SD_SPI \
 Drivers/STM32H5xx_HAL_Driver/Src \
 Drivers/STORAGE \

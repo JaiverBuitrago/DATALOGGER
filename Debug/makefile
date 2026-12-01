@@ -13,6 +13,7 @@ RM := rm -rf
 -include Drivers/STORAGE/subdir.mk
 -include Drivers/STM32H5xx_HAL_Driver/Src/subdir.mk
 -include Drivers/SD_SPI/subdir.mk
+-include Drivers/RTC_I2C/subdir.mk
 -include Drivers/FatFs/subdir.mk
 -include Drivers/BSP/STM32H5xx_Nucleo/subdir.mk
 -include Core/Startup/subdir.mk

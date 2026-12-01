@@ -1,0 +1,6 @@
+../Drivers/RTC_I2C/ds3231.c:19:16:DecToBcd	1
+../Drivers/RTC_I2C/ds3231.c:24:16:BcdToDec	1
+../Drivers/RTC_I2C/ds3231.c:29:17:DS3231_Init	7
+../Drivers/RTC_I2C/ds3231.c:78:17:DS3231_GetDateTime	4
+../Drivers/RTC_I2C/ds3231.c:104:17:DS3231_SetDateTime	16
+../Drivers/RTC_I2C/ds3231.c:147:17:DS3231_GetTemperature	4

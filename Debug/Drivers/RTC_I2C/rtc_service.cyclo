@@ -1,0 +1,11 @@
+../Drivers/RTC_I2C/rtc_service.c:12:13:IsLeapYear	4
+../Drivers/RTC_I2C/rtc_service.c:17:17:DateTimeToEpoch	5
+../Drivers/RTC_I2C/rtc_service.c:46:13:EpochToDateTime	7
+../Drivers/RTC_I2C/rtc_service.c:97:13:SyncFromHardware	2
+../Drivers/RTC_I2C/rtc_service.c:113:6:RTC_Service_Init	3
+../Drivers/RTC_I2C/rtc_service.c:145:10:RTC_Service_GetEpoch	1
+../Drivers/RTC_I2C/rtc_service.c:151:6:RTC_Service_Process	3
+../Drivers/RTC_I2C/rtc_service.c:165:6:RTC_Service_SetDateTime	2
+../Drivers/RTC_I2C/rtc_service.c:180:6:RTC_Service_GetDateTime	2
+../Drivers/RTC_I2C/rtc_service.c:188:6:RTC_Service_FormatISO	3
+../Drivers/RTC_I2C/rtc_service.c:204:6:RTC_Service_IsTimeValid	1

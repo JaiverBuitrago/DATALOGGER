@@ -29,6 +29,7 @@
 #include "storage.h"
 #include "ThermoDriver.h"
 #include "ff.h"
+#include "rtc_service.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,6 +50,8 @@
 /* Private variables ---------------------------------------------------------*/
 
 COM_InitTypeDef BspCOMInit;
+
+I2C_HandleTypeDef hi2c1;
 
 SPI_HandleTypeDef hspi1;
 DMA_HandleTypeDef handle_GPDMA1_Channel5;
@@ -102,6 +105,7 @@ static void MX_UART7_Init(void);
 static void MX_UART9_Init(void);
 static void MX_USART6_UART_Init(void);
 static void MX_SPI1_Init(void);
+static void MX_I2C1_Init(void);
 /* USER CODE BEGIN PFP */
 static void UpdateSystemStatusLeds(bool isRunning);
 /* USER CODE END PFP */
@@ -110,12 +114,19 @@ static void UpdateSystemStatusLeds(bool isRunning);
 /* USER CODE BEGIN 0 */
 DWORD get_fattime(void)
 {
-    return ((DWORD)(2026U - 1980U) << 25) |
-           ((DWORD)11U << 21) |
-           ((DWORD)8U << 16) |
-           ((DWORD)0U << 11) |
-           ((DWORD)0U << 5) |
-           ((DWORD)0U >> 1);
+    DS3231_DateTime_t dt;
+
+    RTC_Service_GetDateTime(&dt);
+
+    /* FatFs requiere años desde 1980 (válido hasta 2107) */
+    uint32_t year = (dt.year >= 1980U) ? (dt.year - 1980U) : 0U;
+
+    return ((DWORD)year << 25) |
+           ((DWORD)dt.month << 21) |
+           ((DWORD)dt.day << 16) |
+           ((DWORD)dt.hours << 11) |
+           ((DWORD)dt.minutes << 5) |
+           ((DWORD)(dt.seconds >> 1));
 }
 
 static void UpdateSystemStatusLeds(bool isRunning)
@@ -173,7 +184,19 @@ int main(void)
   MX_UART9_Init();
   MX_USART6_UART_Init();
   MX_SPI1_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
+
+  /* Initialize RTC Service (DS3231) */
+  RTC_Service_Init(&hi2c1);
+
+  /* Descomentar UNA sola vez para poner en hora el módulo DS3231 con pila puesta:
+  DS3231_DateTime_t now = {
+      .seconds = 0, .minutes = 45, .hours = 21,
+      .dayOfWeek = 1, .day = 30, .month = 11, .year = 2026
+  };
+  RTC_Service_SetDateTime(&now);
+  */
 
   /* Initialize Storage */
 
@@ -234,12 +257,15 @@ int main(void)
     Error_Handler();
   }
 
+  /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   bool lastAcquisitionState = acquisitionActive;
   UpdateSystemStatusLeds(lastAcquisitionState);
 
   while (1)
   {
+    RTC_Service_Process();
+
     bool currentAcquisitionState = acquisitionActive;
 
     if (currentAcquisitionState != lastAcquisitionState)
@@ -356,6 +382,54 @@ static void MX_GPDMA1_Init(void)
   /* USER CODE BEGIN GPDMA1_Init 2 */
 
   /* USER CODE END GPDMA1_Init 2 */
+
+}
+
+/**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.Timing = 0x00602173;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.OwnAddress2Masks = I2C_OA2_NOMASK;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Analogue filter
+  */
+  if (HAL_I2CEx_ConfigAnalogFilter(&hi2c1, I2C_ANALOGFILTER_ENABLE) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Configure Digital filter
+  */
+  if (HAL_I2CEx_ConfigDigitalFilter(&hi2c1, 0) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
 
 }
 

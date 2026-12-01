@@ -5,7 +5,7 @@
 extern SPI_HandleTypeDef hspi1;
 extern volatile uint8_t sd_dma_done;
 
-#define SD_TIMEOUT     1000
+#define SD_TIMEOUT     1000U
 
 // --- Ajuste al nuevo pin CS (PD14) ---
 #define SD_CS_LOW() \
@@ -19,6 +19,7 @@ static uint8_t SD_WaitReady(void);
 static uint8_t SD_SendCommand(uint8_t cmd, uint32_t arg, uint8_t crc);
 static SD_Status_t SD_WaitToken(uint8_t token);
 static SD_Status_t SD_WaitDMA(void);
+static void SD_SetHighSpeed(void);
 
 // --- Alineación obligatoria para el GPDMA1 ---
 static const uint8_t dummy_tx_buffer[512] __attribute__((aligned(4))) =
@@ -28,9 +29,17 @@ static const uint8_t dummy_tx_buffer[512] __attribute__((aligned(4))) =
 
 static uint8_t dummy_rx_buffer[512] __attribute__((aligned(4)));
 
+static void SD_SetHighSpeed(void)
+{
+    __HAL_SPI_DISABLE(&hspi1);
+    /* Con reloj fuente de 64 MHz: Prescaler 4 -> 16 MHz */
+    MODIFY_REG(hspi1.Instance->CFG1, SPI_CFG1_MBR, SPI_BAUDRATEPRESCALER_4);
+    __HAL_SPI_ENABLE(&hspi1);
+}
+
 static uint8_t SPI_TxRx(uint8_t tx)
 {
-    uint8_t rx;
+    uint8_t rx = 0xFF;
     HAL_SPI_TransmitReceive(&hspi1, &tx, &rx, 1, HAL_MAX_DELAY);
     return rx;
 }
@@ -76,20 +85,20 @@ static SD_Status_t SD_WaitToken(uint8_t expectedToken)
     do
     {
         token = SPI_TxRx(0xFF);
-        if((HAL_GetTick() - tick) > SD_TIMEOUT)
+        if ((HAL_GetTick() - tick) > SD_TIMEOUT)
         {
             return SD_DATA_TOKEN_TIMEOUT;
         }
-    } while(token != expectedToken);
+    } while (token != expectedToken);
     return SD_OK;
 }
 
 static SD_Status_t SD_WaitDMA(void)
 {
     uint32_t tick = HAL_GetTick();
-    while(sd_dma_done == 0)
+    while (sd_dma_done == 0)
     {
-        if((HAL_GetTick() - tick) > SD_TIMEOUT)
+        if ((HAL_GetTick() - tick) > SD_TIMEOUT)
         {
             return SD_DMA_TIMEOUT;
         }
@@ -103,6 +112,11 @@ SD_Status_t SD_Init(void)
     uint8_t r7[4];
     uint32_t tick;
 
+    /* Asegurar prescaler lento (<= 400 kHz) durante la secuencia de arranque */
+    __HAL_SPI_DISABLE(&hspi1);
+    MODIFY_REG(hspi1.Instance->CFG1, SPI_CFG1_MBR, SPI_BAUDRATEPRESCALER_256);
+    __HAL_SPI_ENABLE(&hspi1);
+
     SD_CS_HIGH();
     for (uint8_t i = 0; i < 10; i++)
         SPI_TxRx(0xFF);
@@ -115,7 +129,7 @@ SD_Status_t SD_Init(void)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
-        return 1;
+        return SD_CMD0_ERROR;
     }
 
     response = SD_SendCommand(8, 0x000001AA, 0x87);
@@ -123,7 +137,7 @@ SD_Status_t SD_Init(void)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
-        return 2;
+        return SD_CMD8_ERROR;
     }
 
     for (uint8_t i = 0; i < 4; i++)
@@ -133,7 +147,7 @@ SD_Status_t SD_Init(void)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
-        return 3;
+        return SD_VOLTAGE_ERROR;
     }
 
     tick = HAL_GetTick();
@@ -145,13 +159,17 @@ SD_Status_t SD_Init(void)
         {
             SD_CS_HIGH();
             SPI_TxRx(0xFF);
-            return 4;
+            return SD_ACMD41_TIMEOUT;
         }
     } while (response != 0x00);
 
     SD_CS_HIGH();
     SPI_TxRx(0xFF);
-    return 0;
+
+    /* Subir bus SPI a 16 MHz una vez completada la inicialización */
+    SD_SetHighSpeed();
+
+    return SD_OK;
 }
 
 SD_Status_t SD_ReadOCR(uint32_t *ocr)
@@ -161,14 +179,14 @@ SD_Status_t SD_ReadOCR(uint32_t *ocr)
 
     SD_CS_LOW();
     response = SD_SendCommand(58, 0, 0x01);
-    if(response != 0x00)
+    if (response != 0x00)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
-        return response;
+        return SD_CMD17_ERROR;
     }
 
-    for(uint8_t i = 0; i < 4; i++)
+    for (uint8_t i = 0; i < 4; i++)
     {
         data[i] = SPI_TxRx(0xFF);
     }
@@ -191,14 +209,14 @@ SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer)
 
     SD_CS_LOW();
     response = SD_SendCommand(17, block, 0x01);
-    if(response != 0x00)
+    if (response != 0x00)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
-        return response;
+        return SD_CMD17_ERROR;
     }
 
-    if(SD_WaitToken(0xFE) != SD_OK)
+    if (SD_WaitToken(0xFE) != SD_OK)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
@@ -206,9 +224,6 @@ SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer)
     }
 
     sd_dma_done = 0;
-
-    // --- Gestión de Caché antes de recibir por GPDMA ---
-    HAL_ICACHE_Invalidate();
 
     if (HAL_SPI_TransmitReceive_DMA(&hspi1, (uint8_t *)dummy_tx_buffer, buffer, 512) != HAL_OK)
     {
@@ -218,7 +233,7 @@ SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer)
     }
 
     status = SD_WaitDMA();
-    if(status != SD_OK)
+    if (status != SD_OK)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
@@ -242,7 +257,7 @@ SD_Status_t SD_WriteBlock(uint32_t block, const uint8_t *buffer)
 
     SD_CS_LOW();
     response = SD_SendCommand(24, block, 0x01);
-    if(response != 0x00)
+    if (response != 0x00)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
@@ -254,13 +269,15 @@ SD_Status_t SD_WriteBlock(uint32_t block, const uint8_t *buffer)
 
     sd_dma_done = 0;
 
-    // --- Gestión de Caché antes de transmitir por GPDMA ---
-    HAL_ICACHE_Invalidate();
-
-    HAL_SPI_TransmitReceive_DMA(&hspi1, (uint8_t *)buffer, dummy_rx_buffer, 512);
+    if (HAL_SPI_TransmitReceive_DMA(&hspi1, (uint8_t *)buffer, dummy_rx_buffer, 512) != HAL_OK)
+    {
+        SD_CS_HIGH();
+        SPI_TxRx(0xFF);
+        return SD_DMA_ERROR;
+    }
 
     status = SD_WaitDMA();
-    if(status != SD_OK)
+    if (status != SD_OK)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
@@ -271,14 +288,14 @@ SD_Status_t SD_WriteBlock(uint32_t block, const uint8_t *buffer)
     SPI_TxRx(0xFF);
 
     dataResponse = SPI_TxRx(0xFF);
-    if((dataResponse & 0x1F) != 0x05)
+    if ((dataResponse & 0x1F) != 0x05)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
         return SD_WRITE_ERROR;
     }
 
-    if(!SD_WaitReady())
+    if (!SD_WaitReady())
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);

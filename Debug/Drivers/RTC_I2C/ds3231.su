@@ -1,0 +1,6 @@
+../Drivers/RTC_I2C/ds3231.c:19:16:DecToBcd	16	static
+../Drivers/RTC_I2C/ds3231.c:24:16:BcdToDec	16	static
+../Drivers/RTC_I2C/ds3231.c:29:17:DS3231_Init	40	static
+../Drivers/RTC_I2C/ds3231.c:78:17:DS3231_GetDateTime	40	static
+../Drivers/RTC_I2C/ds3231.c:104:17:DS3231_SetDateTime	48	static
+../Drivers/RTC_I2C/ds3231.c:147:17:DS3231_GetTemperature	40	static
