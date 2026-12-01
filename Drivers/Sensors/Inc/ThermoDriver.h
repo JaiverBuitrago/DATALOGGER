@@ -26,7 +26,8 @@ extern const SensorDriver_t Thermo49I_Driver;
 void ThermoDriver_Init(void);
 
 /*
- * Procesa como máximo un registro CSV por llamada.
+ * Procesa el cierre de ventanas de promediado y como máximo
+ * un registro CSV por llamada.
  * Debe llamarse desde el while(1), fuera de callbacks e ISR.
  */
 void ThermoDriver_StorageProcess(void);
@@ -35,6 +36,7 @@ void ThermoDriver_StorageProcess(void);
 typedef struct
 {
     uint32_t invalidResponseCount;
+    uint32_t outOfRangeCount;
     uint32_t queueOverflowCount;
     uint32_t formatErrorCount;
     uint32_t storageErrorCount;

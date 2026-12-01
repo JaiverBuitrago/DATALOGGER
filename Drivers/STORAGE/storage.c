@@ -1,8 +1,116 @@
 #include "storage.h"
 #include "sd_spi.h"
+#include "rtc_service.h"
+#include "stm32h5xx_hal.h"
+#include <stdio.h>
 #include <string.h>
 
 static FATFS fs;
+
+/* Base de tiempo híbrida: DS3231 (minuto) + HAL_GetTick (segundo) */
+static Storage_DateTime_t baseMinuteDateTime;
+static uint32_t minuteBaseTick = 0U;
+static bool timeSynced = false;
+
+bool Storage_SyncTime(void)
+{
+    DS3231_DateTime_t dt;
+
+    RTC_Service_GetDateTime(&dt);
+
+    if ((dt.month < 1U) || (dt.month > 12U) ||
+        (dt.day < 1U)   || (dt.day > 31U)   ||
+        (dt.hours > 23U) || (dt.minutes > 59U) || (dt.seconds > 59U))
+    {
+        return false;
+    }
+
+    baseMinuteDateTime.year    = dt.year;
+    baseMinuteDateTime.month   = dt.month;
+    baseMinuteDateTime.day     = dt.day;
+    baseMinuteDateTime.hours   = dt.hours;
+    baseMinuteDateTime.minutes = dt.minutes;
+    baseMinuteDateTime.seconds = 0U;
+
+    /* Ancla el inicio del minuto actual restando los segundos ya transcurridos */
+    minuteBaseTick = HAL_GetTick() - ((uint32_t)dt.seconds * 1000U);
+    timeSynced = true;
+
+    return true;
+}
+
+bool Storage_GetDateTime(Storage_DateTime_t *dateTime)
+{
+    uint32_t now;
+    uint32_t elapsedMs;
+
+    if (dateTime == NULL)
+    {
+        return false;
+    }
+
+    now = HAL_GetTick();
+
+    if (!timeSynced || ((uint32_t)(now - minuteBaseTick) >= 60000U))
+    {
+        if (!Storage_SyncTime())
+        {
+            if (!timeSynced)
+            {
+                return false;
+            }
+
+            /* Si el I2C falla puntualmente, saturar en :59 sin retroceder */
+            *dateTime = baseMinuteDateTime;
+            dateTime->seconds = 59U;
+            return true;
+        }
+
+        now = HAL_GetTick();
+    }
+
+    elapsedMs = (uint32_t)(now - minuteBaseTick);
+
+    *dateTime = baseMinuteDateTime;
+    dateTime->seconds = (uint8_t)(elapsedMs / 1000U);
+
+    if (dateTime->seconds > 59U)
+    {
+        dateTime->seconds = 59U;
+    }
+
+    return true;
+}
+
+bool Storage_GetCsvTimestamp(char *destination, size_t destinationSize)
+{
+    Storage_DateTime_t dt;
+    int written;
+
+    if ((destination == NULL) || (destinationSize == 0U))
+    {
+        return false;
+    }
+
+    if (!Storage_GetDateTime(&dt))
+    {
+        return false;
+    }
+
+    written = snprintf(
+        destination,
+        destinationSize,
+        "%04u-%02u-%02u %02u:%02u:%02u",
+        (unsigned int)dt.year,
+        (unsigned int)dt.month,
+        (unsigned int)dt.day,
+        (unsigned int)dt.hours,
+        (unsigned int)dt.minutes,
+        (unsigned int)dt.seconds
+    );
+
+    return ((written == 19) && ((size_t)written < destinationSize));
+}
 
 Storage_Status_t Storage_Init(void)
 {
@@ -15,6 +123,8 @@ Storage_Status_t Storage_Init(void)
     {
         return STORAGE_MOUNT_ERROR;
     }
+
+    (void)Storage_SyncTime();
 
     return STORAGE_OK;
 }

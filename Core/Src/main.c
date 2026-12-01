@@ -114,11 +114,14 @@ static void UpdateSystemStatusLeds(bool isRunning);
 /* USER CODE BEGIN 0 */
 DWORD get_fattime(void)
 {
-    DS3231_DateTime_t dt;
+    Storage_DateTime_t dt;
 
-    RTC_Service_GetDateTime(&dt);
+    if (!Storage_GetDateTime(&dt))
+    {
+        /* Fallback válido para FatFs (1980-01-01 00:00:00) */
+        return ((DWORD)0U << 25) | ((DWORD)1U << 21) | ((DWORD)1U << 16);
+    }
 
-    /* FatFs requiere años desde 1980 (válido hasta 2107) */
     uint32_t year = (dt.year >= 1980U) ? (dt.year - 1980U) : 0U;
 
     return ((DWORD)year << 25) |
