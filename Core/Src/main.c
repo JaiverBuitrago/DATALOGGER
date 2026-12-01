@@ -273,6 +273,17 @@ int main(void)
 
     if (currentAcquisitionState != lastAcquisitionState)
     {
+    	if (currentAcquisitionState)
+		{
+			/* Transición PAUSA -> ACTIVO: disparo inmediato con protección anti-spam */
+			PortManager_OnResume();
+		}
+		else
+		{
+			/* Transición ACTIVO -> PAUSA: guardar promedio parcial acumulado en SD */
+			ThermoDriver_ForceFlush();
+		}
+
         lastAcquisitionState = currentAcquisitionState;
         UpdateSystemStatusLeds(currentAcquisitionState);
     }

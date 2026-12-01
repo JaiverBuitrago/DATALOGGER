@@ -213,7 +213,7 @@ static void Thermo_AccumulateValidSet(
     uint32_t currentTick
 );
 
-static void Thermo_FlushCompletedAverages(uint32_t currentTick);
+static void Thermo_FlushAverages(uint32_t currentTick, bool force);
 
 static void Thermo_ProcessMeasurement(
     ThermoModelId_t model,
@@ -226,7 +226,7 @@ static void Thermo_ProcessMeasurement(
 static bool Thermo_QueueCsvRow(
     ThermoModelId_t model,
     const float *values,
-    float validPercentage
+    float validRatio
 );
 
 static bool Thermo_EnsureCsvHeader(ThermoModelId_t model);
@@ -237,8 +237,8 @@ static bool Thermo_FormatConcentration(
     size_t destinationSize
 );
 
-static bool Thermo_FormatPercentage(
-    float percentage,
+static bool Thermo_FormatRatio(
+    float ratio,
     char *destination,
     size_t destinationSize
 );
@@ -701,47 +701,100 @@ static void Thermo_AccumulateValidSet(
 }
 
 
-static void Thermo_FlushCompletedAverages(uint32_t currentTick)
+static void Thermo_FlushAverages(uint32_t currentTick, bool force)
 {
     for (uint8_t i = 0U; i < (uint8_t)THERMO_MODEL_COUNT; i++)
     {
         ThermoAccumulator_t *acc = &thermoAccumulators[i];
         uint8_t gasCount = thermoModelInfo[i].gasCount;
 
-        if ((acc->validSampleCount > 0U) &&
-            ((uint32_t)(currentTick - acc->windowStartTick) >=
-             THERMO_AVERAGING_PERIOD_MS))
+        /* Sección crítica breve para leer/reiniciar acumulador sin colisión con ISR */
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+
+        uint32_t countSnapshot = acc->validSampleCount;
+        uint32_t startTickSnapshot = acc->windowStartTick;
+
+        if ((countSnapshot == 0U) ||
+            (!force && ((uint32_t)(currentTick - startTickSnapshot) <
+                        THERMO_AVERAGING_PERIOD_MS)))
         {
-            float averages[3] = {0.0f, 0.0f, 0.0f};
-            double sampleCount = (double)acc->validSampleCount;
-            float validPct;
-
-            for (uint8_t g = 0U; g < gasCount; g++)
+            if (primask == 0U)
             {
-                averages[g] = (float)(acc->sum[g] / sampleCount);
+                __enable_irq();
             }
+            continue;
+        }
 
-            validPct = (float)(sampleCount /
-                               (double)THERMO_EXPECTED_SAMPLES_PER_WINDOW);
+        double sumSnapshot[3] = { acc->sum[0], acc->sum[1], acc->sum[2] };
 
-            if (validPct > 1.0f)
-            {
-                validPct = 1.0f;
-            }
+        if (primask == 0U)
+        {
+            __enable_irq();
+        }
 
+        float averages[3] = {0.0f, 0.0f, 0.0f};
+        double sampleCount = (double)countSnapshot;
+        double expectedSamples;
+        float validRatio;
+
+        for (uint8_t g = 0U; g < gasCount; g++)
+        {
+            averages[g] = (float)(sumSnapshot[g] / sampleCount);
+        }
+
+        if (force)
+        {
             /*
-             * Si la cola CSV está llena, no limpiamos el acumulador aún;
-             * se reintentará en la próxima llamada sin perder el promedio.
+             * En cierre forzado por pausa, calculamos cuántas muestras debieron
+             * llegar en el tiempo real transcurrido desde la primera muestra.
              */
-            if (Thermo_QueueCsvRow((ThermoModelId_t)i, averages, validPct))
-            {
-                for (uint8_t g = 0U; g < 3U; g++)
-                {
-                    acc->sum[g] = 0.0;
-                }
+            uint32_t elapsedMs = (uint32_t)(currentTick - startTickSnapshot);
+            uint32_t expectedPartial = (elapsedMs / THERMO_COMMAND_PERIOD_MS) + 1U;
 
-                acc->validSampleCount = 0U;
-                acc->windowStartTick = 0U;
+            if (expectedPartial < countSnapshot)
+            {
+                expectedPartial = countSnapshot;
+            }
+            else if (expectedPartial > THERMO_EXPECTED_SAMPLES_PER_WINDOW)
+            {
+                expectedPartial = THERMO_EXPECTED_SAMPLES_PER_WINDOW;
+            }
+
+            expectedSamples = (double)expectedPartial;
+        }
+        else
+        {
+            expectedSamples = (double)THERMO_EXPECTED_SAMPLES_PER_WINDOW;
+        }
+
+        validRatio = (float)(sampleCount / expectedSamples);
+
+        if (validRatio > 1.0f)
+        {
+            validRatio = 1.0f;
+        }
+
+        /*
+         * Si la cola CSV está llena, no limpiamos el acumulador aún;
+         * se reintentará en la próxima llamada sin perder el promedio.
+         */
+        if (Thermo_QueueCsvRow((ThermoModelId_t)i, averages, validRatio))
+        {
+            primask = __get_PRIMASK();
+            __disable_irq();
+
+            /* Reiniciar contadores y acumuladores */
+            for (uint8_t g = 0U; g < 3U; g++)
+            {
+                acc->sum[g] -= sumSnapshot[g];
+            }
+            acc->validSampleCount -= countSnapshot;
+            acc->windowStartTick = (acc->validSampleCount > 0U) ? currentTick : 0U;
+
+            if (primask == 0U)
+            {
+                __enable_irq();
             }
         }
     }
@@ -762,7 +815,7 @@ static bool Thermo_GetCsvTimestamp(
 
 
 /* =========================================================
- * Formato de concentración y porcentaje CSV (sin float printf)
+ * Formato de concentración y proporción CSV (sin float printf)
  * ========================================================= */
 
 static bool Thermo_FormatConcentration(
@@ -836,7 +889,7 @@ static bool Thermo_FormatConcentration(
 }
 
 
-static bool Thermo_FormatPercentage(
+static bool Thermo_FormatRatio(
     float ratio,
     char *destination,
     size_t destinationSize
@@ -862,14 +915,14 @@ static bool Thermo_FormatPercentage(
 static bool Thermo_QueueCsvRow(
     ThermoModelId_t model,
     const float *values,
-    float validPercentage
+    float validRatio
 )
 {
     ThermoCsvRecord_t *record;
 
     char timestampText[20];
     char formattedValues[3][20];
-    char formattedPct[8];
+    char formattedRatio[12];
 
     int written;
 
@@ -903,10 +956,10 @@ static bool Thermo_QueueCsvRow(
         }
     }
 
-    if (!Thermo_FormatPercentage(
-            validPercentage,
-            formattedPct,
-            sizeof(formattedPct)))
+    if (!Thermo_FormatRatio(
+            validRatio,
+            formattedRatio,
+            sizeof(formattedRatio)))
     {
         thermoDiagnostics.formatErrorCount++;
         return false;
@@ -922,7 +975,7 @@ static bool Thermo_QueueCsvRow(
             "%s,%s,ppb,%s\r\n",
             timestampText,
             formattedValues[0],
-            formattedPct
+            formattedRatio
         );
     }
     else
@@ -935,7 +988,7 @@ static bool Thermo_QueueCsvRow(
             formattedValues[0],
             formattedValues[1],
             formattedValues[2],
-            formattedPct
+            formattedRatio
         );
     }
 
@@ -1389,6 +1442,16 @@ void ThermoDriver_Init(void)
 
 
 /* =========================================================
+ * Cierre forzado público (para botón de pausa/parada)
+ * ========================================================= */
+
+void ThermoDriver_ForceFlush(void)
+{
+    Thermo_FlushAverages(HAL_GetTick(), true);
+}
+
+
+/* =========================================================
  * Crear/verificar cabecera CSV
  * ========================================================= */
 
@@ -1481,7 +1544,7 @@ void ThermoDriver_StorageProcess(void)
 
     Thermo_ExpireIncompleteSets(currentTick);
 
-    Thermo_FlushCompletedAverages(currentTick);
+    Thermo_FlushAverages(currentTick, false);
 
     if (thermoQueueCount == 0U)
     {

@@ -26,6 +26,12 @@ extern const SensorDriver_t Thermo49I_Driver;
 void ThermoDriver_Init(void);
 
 /*
+ * Fuerza el cálculo y encolado de los promedios parciales acumulados
+ * en RAM (útil al pausar o detener la adquisición con el botón de usuario).
+ */
+void ThermoDriver_ForceFlush(void);
+
+/*
  * Procesa el cierre de ventanas de promediado y como máximo
  * un registro CSV por llamada.
  * Debe llamarse desde el while(1), fuera de callbacks e ISR.

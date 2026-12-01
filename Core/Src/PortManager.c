@@ -5,7 +5,8 @@
  * Configuración interna
  * ========================================================= */
 
-#define PORT_NO_COMMAND    0xFFFFU
+#define PORT_NO_COMMAND                   0xFFFFU
+#define PORT_MANAGER_RESUME_COOLDOWN_MS   2000U
 
 
 /* =========================================================
@@ -160,12 +161,16 @@ static PortContainer_t ports[TOTAL_PORTS];
 
 
 /* =========================================================
- * Contadores de memoria
+ * Contadores de memoria y control de reanudación
  * ========================================================= */
 
 static uint32_t rxMemoryUsed = 0U;
 
 static uint32_t commandMemoryUsed = 0U;
+
+static uint32_t lastResumeTick = 0U;
+
+static bool hasResumedOnce = false;
 
 
 /* =========================================================
@@ -223,6 +228,10 @@ void PortManager_Init(void)
     rxMemoryUsed = 0U;
 
     commandMemoryUsed = 0U;
+
+    lastResumeTick = 0U;
+
+    hasResumedOnce = false;
 
     for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
     {
@@ -540,6 +549,41 @@ bool PortManager_RegisterPort(
 
 
     return true;
+}
+
+
+/* =========================================================
+ * Reanudación inmediata tras pausa (con guardia anti-spam)
+ * ========================================================= */
+
+void PortManager_OnResume(void)
+{
+    uint32_t now = HAL_GetTick();
+
+    if (hasResumedOnce &&
+        ((uint32_t)(now - lastResumeTick) < PORT_MANAGER_RESUME_COOLDOWN_MS))
+    {
+        return;
+    }
+
+    lastResumeTick = now;
+    hasResumedOnce = true;
+
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        PortContainer_t *port = &ports[i];
+
+        if ((port->state == PORT_OFF) ||
+            (port->commands == NULL))
+        {
+            continue;
+        }
+
+        for (uint16_t c = 0U; c < port->commandCount; c++)
+        {
+            port->commands[c].pending = true;
+        }
+    }
 }
 
 

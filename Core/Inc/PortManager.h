@@ -1,4 +1,3 @@
-
 #ifndef PORT_MANAGER_H
 #define PORT_MANAGER_H
 
@@ -50,6 +49,12 @@ bool PortManager_RegisterPort(
     PortIndex_t index,
     const SensorDriver_t *driver
 );
+
+/*
+ * Notifica al PortManager que la adquisición se reanudó tras una pausa.
+ * Marca los comandos registrados para ejecución inmediata (con guardia anti-spam).
+ */
+void PortManager_OnResume(void);
 
 void PortManager_Process(void);
 
