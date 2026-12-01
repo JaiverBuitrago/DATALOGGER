@@ -82,11 +82,11 @@ typedef struct
 
 static const PortConfiguration_t portConfiguration[] =
 {
-    {PORT_1, true,  &Thermo49C_Driver},
-    {PORT_2, true, &Thermo48C_Driver},
-    {PORT_3, true, &Thermo42C_Driver},
+    {PORT_1, false, NULL},
+    {PORT_2, false, NULL},
+    {PORT_3, false, NULL},
     {PORT_4, false, NULL},
-    {PORT_5, false, NULL}
+    {PORT_5, true,  &Thermo42C_Driver}
 };
 /* USER CODE END PV */
 
