@@ -26,14 +26,35 @@ extern const SensorDriver_t Thermo49I_Driver;
  */
 void ThermoDriver_Init(void);
 
-void ThermoDriver_InvalidateHeaders(void);
-bool ThermoDriver_IsQueueEmpty(void);
-
 /*
  * Fuerza el cálculo y encolado de los promedios parciales acumulados
  * en RAM (útil al pausar o detener la adquisición con el botón de usuario).
  */
 void ThermoDriver_ForceFlush(void);
+
+/*
+ * Invalida el estado en RAM de las cabeceras CSV creadas.
+ * Debe llamarse al remontar o cambiar la tarjeta SD en caliente.
+ */
+void ThermoDriver_InvalidateHeaders(void);
+
+/*
+ * Indica si la cola de registros pendientes por escribir en SD está vacía.
+ */
+bool ThermoDriver_IsQueueEmpty(void);
+
+/*
+ * Indica si hubo un fallo de presencia o escritura en SD pendiente de resolver.
+ */
+bool ThermoDriver_HasStorageAlarm(void);
+
+/*
+ * Indica si la cola de registros pendientes en RAM alcanzó su capacidad máxima.
+ */
+bool ThermoDriver_IsQueueFull(void);
+
+
+void ThermoDriver_ResetStorageRetry(void);
 
 /*
  * Procesa el cierre de ventanas de promediado y como máximo

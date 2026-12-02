@@ -66,4 +66,6 @@ bool Storage_GetDateTime(Storage_DateTime_t *dateTime);
 /* Formatea "YYYY-MM-DD HH:MM:SS" listo para CSV. */
 bool Storage_GetCsvTimestamp(char *destination, size_t destinationSize);
 
+bool Storage_IsCardPresent(void);
+
 #endif

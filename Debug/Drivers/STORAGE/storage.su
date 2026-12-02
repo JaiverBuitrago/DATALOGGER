@@ -4,9 +4,10 @@
 ../Drivers/STORAGE/storage.c:115:18:Storage_Init	8	static
 ../Drivers/STORAGE/storage.c:132:6:Storage_DeInit	8	static
 ../Drivers/STORAGE/storage.c:137:18:Storage_Remount	8	static
-../Drivers/STORAGE/storage.c:155:18:Storage_WriteFile	624	static
-../Drivers/STORAGE/storage.c:181:18:Storage_AppendFile	624	static
-../Drivers/STORAGE/storage.c:209:18:Storage_ReadFile	624	static
-../Drivers/STORAGE/storage.c:235:18:Storage_DeleteFile	16	static
-../Drivers/STORAGE/storage.c:245:18:Storage_FileExists	304	static
-../Drivers/STORAGE/storage.c:257:18:Storage_FileSize	304	static
+../Drivers/STORAGE/storage.c:155:6:Storage_IsCardPresent	16	static
+../Drivers/STORAGE/storage.c:177:18:Storage_WriteFile	624	static
+../Drivers/STORAGE/storage.c:203:18:Storage_AppendFile	624	static
+../Drivers/STORAGE/storage.c:231:18:Storage_ReadFile	624	static
+../Drivers/STORAGE/storage.c:257:18:Storage_DeleteFile	16	static
+../Drivers/STORAGE/storage.c:267:18:Storage_FileExists	304	static
+../Drivers/STORAGE/storage.c:279:18:Storage_FileSize	304	static

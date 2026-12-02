@@ -29,7 +29,8 @@
     ((THERMO_AVERAGING_PERIOD_MS >= THERMO_COMMAND_PERIOD_MS) ? \
      (THERMO_AVERAGING_PERIOD_MS / THERMO_COMMAND_PERIOD_MS) : 1U)
 
-#define THERMO_CSV_QUEUE_DEPTH               16U
+/* 5U para pruebas rápidas; cambiar a 80U para respaldo en campo (16 min x 5 sensores) */
+#define THERMO_CSV_QUEUE_DEPTH               2U
 #define THERMO_CSV_LINE_SIZE                 96U
 
 /*
@@ -41,6 +42,7 @@
 #define THERMO_COLLECTION_WINDOW_MS       THERMO_COMMAND_PERIOD_MS
 
 #define THERMO_STORAGE_RETRY_MS            1000U
+#define THERMO_STORAGE_MAX_RETRIES            3U
 
 #define THERMO_GAS_NO_BIT                  (1U << 0)
 #define THERMO_GAS_NO2_BIT                 (1U << 1)
@@ -186,6 +188,8 @@ static bool thermoHeaderReady[THERMO_MODEL_COUNT];
 
 static bool thermoStorageRetryPending = false;
 static uint32_t thermoStorageLastAttempt = 0U;
+static bool thermoStorageAlarmActive = false;
+static uint8_t thermoStorageRetryCount = 0U;
 
 static ThermoDriver_Diagnostics_t thermoDiagnostics;
 
@@ -775,10 +779,6 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
             validRatio = 1.0f;
         }
 
-        /*
-         * Si la cola CSV está llena, no limpiamos el acumulador aún;
-         * se reintentará en la próxima llamada sin perder el promedio.
-         */
         if (Thermo_QueueCsvRow((ThermoModelId_t)i, averages, validRatio))
         {
             primask = __get_PRIMASK();
@@ -797,18 +797,27 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
                 __enable_irq();
             }
         }
+        else if (thermoQueueCount >= THERMO_CSV_QUEUE_DEPTH)
+        {
+            /*
+             * Cola llena (se activará pausa automática en main): descartar este
+             * tramo que no cupo para no mezclar minutos distintos al reanudar.
+             */
+            primask = __get_PRIMASK();
+            __disable_irq();
+
+            acc->sum[0] = 0.0;
+            acc->sum[1] = 0.0;
+            acc->sum[2] = 0.0;
+            acc->validSampleCount = 0U;
+            acc->windowStartTick = 0U;
+
+            if (primask == 0U)
+            {
+                __enable_irq();
+            }
+        }
     }
-}
-
-
-void ThermoDriver_InvalidateHeaders(void)
-{
-    memset(thermoHeaderReady, 0, sizeof(thermoHeaderReady));
-}
-
-bool ThermoDriver_IsQueueEmpty(void)
-{
-    return (thermoQueueCount == 0U);
 }
 
 
@@ -1021,6 +1030,10 @@ static bool Thermo_QueueCsvRow(
     }
 
     thermoQueueCount++;
+
+    /* Nuevo ciclo de guardado: habilitar una nueva ronda de hasta 3 intentos */
+    thermoStorageRetryCount = 0U;
+    thermoStorageRetryPending = false;
 
     return true;
 }
@@ -1449,16 +1462,44 @@ void ThermoDriver_Init(void)
 
     thermoStorageRetryPending = false;
     thermoStorageLastAttempt = 0U;
+    thermoStorageAlarmActive = false;
+    thermoStorageRetryCount = 0U;
 }
 
 
 /* =========================================================
- * Cierre forzado público (para botón de pausa/parada)
+ * Control público de estado y cierre forzado
  * ========================================================= */
 
 void ThermoDriver_ForceFlush(void)
 {
     Thermo_FlushAverages(HAL_GetTick(), true);
+}
+
+void ThermoDriver_InvalidateHeaders(void)
+{
+    memset(thermoHeaderReady, 0, sizeof(thermoHeaderReady));
+}
+
+void ThermoDriver_ResetStorageRetry(void)
+{
+    thermoStorageRetryCount = 0U;
+    thermoStorageRetryPending = false;
+}
+
+bool ThermoDriver_IsQueueEmpty(void)
+{
+    return (thermoQueueCount == 0U);
+}
+
+bool ThermoDriver_IsQueueFull(void)
+{
+    return (thermoQueueCount >= THERMO_CSV_QUEUE_DEPTH);
+}
+
+bool ThermoDriver_HasStorageAlarm(void)
+{
+    return thermoStorageAlarmActive;
 }
 
 
@@ -1562,6 +1603,12 @@ void ThermoDriver_StorageProcess(void)
         return;
     }
 
+    /* Si ya agotó los 3 reintentos rápidos, esperar al siguiente ciclo de guardado */
+    if (thermoStorageRetryCount >= THERMO_STORAGE_MAX_RETRIES)
+    {
+        return;
+    }
+
     if (thermoStorageRetryPending &&
         ((uint32_t)(currentTick - thermoStorageLastAttempt) <
          THERMO_STORAGE_RETRY_MS))
@@ -1571,30 +1618,49 @@ void ThermoDriver_StorageProcess(void)
 
     record = &thermoCsvQueue[thermoQueueHead];
 
+    /* 1. Verificar presencia física de la SD antes de intentar abrir/escribir */
+    if (!Storage_IsCardPresent())
+    {
+        thermoDiagnostics.storageErrorCount++;
+        thermoStorageAlarmActive = true;
+        thermoStorageLastAttempt = currentTick;
+        thermoStorageRetryPending = true;
+        thermoStorageRetryCount++;
+        ThermoDriver_InvalidateHeaders();
+        return;
+    }
+
+    /* 2. Verificar/crear cabecera CSV */
     if (!Thermo_EnsureCsvHeader(record->model))
-	{
-		thermoStorageLastAttempt = currentTick;
-		thermoStorageRetryPending = true;
-		ThermoDriver_InvalidateHeaders();
-		(void)Storage_Remount();
-		return;
-	}
+    {
+        thermoDiagnostics.storageErrorCount++;
+        thermoStorageAlarmActive = true;
+        thermoStorageLastAttempt = currentTick;
+        thermoStorageRetryPending = true;
+        thermoStorageRetryCount++;
+        ThermoDriver_InvalidateHeaders();
+        (void)Storage_Remount();
+        return;
+    }
 
-	status = Storage_AppendFile(
-		thermoModelInfo[record->model].filename,
-		record->line,
-		(UINT)record->length
-	);
+    /* 3. Escribir registro CSV */
+    status = Storage_AppendFile(
+        thermoModelInfo[record->model].filename,
+        record->line,
+        (UINT)record->length
+    );
 
-	if (status != STORAGE_OK)
-	{
-		thermoDiagnostics.storageErrorCount++;
-		thermoStorageLastAttempt = currentTick;
-		thermoStorageRetryPending = true;
-		ThermoDriver_InvalidateHeaders();
-		(void)Storage_Remount();
-		return;
-	}
+    if (status != STORAGE_OK)
+    {
+        thermoDiagnostics.storageErrorCount++;
+        thermoStorageAlarmActive = true;
+        thermoStorageLastAttempt = currentTick;
+        thermoStorageRetryPending = true;
+        thermoStorageRetryCount++;
+        ThermoDriver_InvalidateHeaders();
+        (void)Storage_Remount();
+        return;
+    }
 
     thermoQueueHead++;
 
@@ -1606,6 +1672,8 @@ void ThermoDriver_StorageProcess(void)
     thermoQueueCount--;
 
     thermoStorageRetryPending = false;
+    thermoStorageAlarmActive = false;
+    thermoStorageRetryCount = 0U;
 
     thermoDiagnostics.recordsWritten++;
 }

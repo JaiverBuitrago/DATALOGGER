@@ -70,7 +70,7 @@ DMA_HandleTypeDef handle_GPDMA1_Channel2;
 
 /* USER CODE BEGIN PV */
 volatile uint8_t sd_dma_done = 0;
-
+static bool sdReady = false;
 /* Estado de control de adquisición por botón */
 static volatile bool acquisitionActive = false;
 static volatile uint32_t lastButtonPressTick = 0U;
@@ -107,7 +107,7 @@ static void MX_USART6_UART_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_I2C1_Init(void);
 /* USER CODE BEGIN PFP */
-static void UpdateSystemStatusLeds(bool isRunning);
+static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -132,8 +132,17 @@ DWORD get_fattime(void)
            ((DWORD)(dt.seconds >> 1));
 }
 
-static void UpdateSystemStatusLeds(bool isRunning)
+static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk)
 {
+	if (isSdOk)
+	{
+		BSP_LED_Off(LED_RED);
+	}
+	else
+	{
+		BSP_LED_On(LED_RED);
+	}
+
     if (isRunning)
     {
         BSP_LED_On(LED_GREEN);
@@ -188,7 +197,16 @@ int main(void)
   MX_USART6_UART_Init();
   MX_SPI1_Init();
   MX_I2C1_Init();
+
   /* USER CODE BEGIN 2 */
+
+  /* Initialize leds */
+  BSP_LED_Init(LED_GREEN);
+  BSP_LED_Init(LED_YELLOW);
+  BSP_LED_Init(LED_RED);
+
+  /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
+  BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
   /* Initialize RTC Service (DS3231) */
   RTC_Service_Init(&hi2c1);
@@ -203,9 +221,22 @@ int main(void)
 
   /* Initialize Storage */
 
-  if (Storage_Init() != STORAGE_OK)
+  Storage_Status_t storageStatus = Storage_Init();
+
+  if ((storageStatus == STORAGE_SD_ERROR) ||
+	  (storageStatus == STORAGE_MOUNT_ERROR))
   {
-      Error_Handler();
+	  sdReady = false;
+	  BSP_LED_On(LED_RED);
+  }
+  else if (storageStatus != STORAGE_OK)
+  {
+	  Error_Handler();
+  }
+  else
+  {
+	  sdReady = true;
+	  BSP_LED_Off(LED_RED);
   }
 
   /* Initialize Thermo Driver */
@@ -241,13 +272,7 @@ int main(void)
   }
   /* USER CODE END 2 */
 
-  /* Initialize leds */
-  BSP_LED_Init(LED_GREEN);
-  BSP_LED_Init(LED_YELLOW);
-  BSP_LED_Init(LED_RED);
 
-  /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
-  BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
 
   /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
   BspCOMInit.BaudRate   = 115200;
@@ -263,7 +288,8 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   bool lastAcquisitionState = acquisitionActive;
-  UpdateSystemStatusLeds(lastAcquisitionState);
+  UpdateSystemStatusLeds(lastAcquisitionState, sdReady);
+  static bool sdSafeToRemove = false;
 
   while (1)
   {
@@ -271,43 +297,75 @@ int main(void)
 
     bool currentAcquisitionState = acquisitionActive;
 
-    static bool sdSafeToRemove = false;
+    if (currentAcquisitionState != lastAcquisitionState)
+    {
+        if (currentAcquisitionState)
+        {
+            /* Transición PAUSA -> ACTIVO: remontar solo si estaba desmontada o en error */
+            if (!sdReady || sdSafeToRemove || ThermoDriver_HasStorageAlarm())
+            {
+                Storage_Status_t remountStatus = Storage_Remount();
 
-	if (currentAcquisitionState != lastAcquisitionState)
-	{
-		if (currentAcquisitionState)
-		{
-			/* Transición PAUSA -> ACTIVO: remontar SD por si la cambiaron */
-			sdSafeToRemove = false;
-			ThermoDriver_InvalidateHeaders();
-			(void)Storage_Remount();
+                if ((remountStatus == STORAGE_SD_ERROR) ||
+                    (remountStatus == STORAGE_MOUNT_ERROR))
+                {
+                    sdReady = false;
+                    acquisitionActive = false;
+                    currentAcquisitionState = false;
+                }
+                else if (remountStatus == STORAGE_OK)
+                {
+                    sdReady = true;
+                    sdSafeToRemove = false;
+                    ThermoDriver_InvalidateHeaders();
+                    ThermoDriver_ResetStorageRetry();
+                    PortManager_OnResume();
+                }
+            }
+            else
+            {
+                ThermoDriver_ResetStorageRetry();
+                PortManager_OnResume();
+            }
+        }
+        else
+        {
+            /* Transición ACTIVO -> PAUSA: guardar promedio parcial */
+            ThermoDriver_ForceFlush();
+        }
 
-			PortManager_OnResume();
-		}
-		else
-		{
-			/* Transición ACTIVO -> PAUSA: forzar promedio parcial */
-			ThermoDriver_ForceFlush();
-		}
+        lastAcquisitionState = currentAcquisitionState;
+        UpdateSystemStatusLeds(currentAcquisitionState, sdReady);
+    }
+    if (currentAcquisitionState && sdReady)
+    {
+         PortManager_Process();
+    }
 
-		lastAcquisitionState = currentAcquisitionState;
-		UpdateSystemStatusLeds(currentAcquisitionState);
-	}
 
-	if (currentAcquisitionState)
-	{
-		PortManager_Process();
-	}
+    ThermoDriver_StorageProcess();
 
-	ThermoDriver_StorageProcess();
+    /* Forzar pausa automática solo si la cola sigue llena tras intentar guardar */
+    if (acquisitionActive && ThermoDriver_IsQueueFull())
+    {
+        acquisitionActive = false;
+    }
 
-	/* Cuando está en pausa y la cola ya se vació a la SD, desmontar limpiamente */
-	if (!currentAcquisitionState && !sdSafeToRemove && ThermoDriver_IsQueueEmpty())
-	{
-		Storage_DeInit();
-		sdSafeToRemove = true;
-		/* Aquí la tarjeta ya está desmontada y es 100% seguro extraerla */
-	}
+    /* Desmontar limpiamente cuando entra en pausa y se vacía la cola */
+    if (!currentAcquisitionState && sdReady && !sdSafeToRemove && ThermoDriver_IsQueueEmpty())
+    {
+        Storage_DeInit();
+        sdSafeToRemove = true;
+    }
+
+    if (!sdReady || ThermoDriver_HasStorageAlarm())
+    {
+        BSP_LED_On(LED_RED);
+    }
+    else
+    {
+        BSP_LED_Off(LED_RED);
+    }
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

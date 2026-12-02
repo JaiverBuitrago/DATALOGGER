@@ -152,6 +152,28 @@ Storage_Status_t Storage_Remount(void)
     return STORAGE_OK;
 }
 
+bool Storage_IsCardPresent(void)
+{
+    uint32_t ocr = 0U;
+
+    /* 1. Prueba física rápida por SPI (CMD58) */
+    if (SD_ReadOCR(&ocr) == SD_OK)
+    {
+        /* Verificar que el OCR no sea todo ceros o todo unos (línea flotante) */
+        if ((ocr != 0x00000000U) && (ocr != 0xFFFFFFFFU))
+        {
+            return true;
+        }
+    }
+
+    /*
+     * 2. Si CMD58 falló, la tarjeta pudo ser extraída y reinsertada
+     * (volviendo a modo nativo SD) o sigue desconectada.
+     * Intentamos remontar una vez para confirmar.
+     */
+    return (Storage_Remount() == STORAGE_OK);
+}
+
 Storage_Status_t Storage_WriteFile(const char *filename,
                                    const void *data,
                                    UINT size)
