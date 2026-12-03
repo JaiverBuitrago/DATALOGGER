@@ -4757,198 +4757,199 @@ int main(void)
   MX_I2C1_Init();
  800221e:	f000 fa1b 	bl	8002658 <MX_I2C1_Init>
 
-  /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
-  BspCOMInit.BaudRate   = 115200;
- 8002222:	4ba0      	ldr	r3, [pc, #640]	@ (80024a4 <main+0x2bc>)
- 8002224:	f44f 32e1 	mov.w	r2, #115200	@ 0x1c200
- 8002228:	601a      	str	r2, [r3, #0]
-  BspCOMInit.WordLength = COM_WORDLENGTH_8B;
- 800222a:	4b9e      	ldr	r3, [pc, #632]	@ (80024a4 <main+0x2bc>)
- 800222c:	2200      	movs	r2, #0
- 800222e:	605a      	str	r2, [r3, #4]
-  BspCOMInit.StopBits   = COM_STOPBITS_1;
- 8002230:	4b9c      	ldr	r3, [pc, #624]	@ (80024a4 <main+0x2bc>)
- 8002232:	2200      	movs	r2, #0
- 8002234:	811a      	strh	r2, [r3, #8]
-  BspCOMInit.Parity     = COM_PARITY_NONE;
- 8002236:	4b9b      	ldr	r3, [pc, #620]	@ (80024a4 <main+0x2bc>)
- 8002238:	2200      	movs	r2, #0
- 800223a:	815a      	strh	r2, [r3, #10]
-  BspCOMInit.HwFlowCtl  = COM_HWCONTROL_NONE;
- 800223c:	4b99      	ldr	r3, [pc, #612]	@ (80024a4 <main+0x2bc>)
- 800223e:	2200      	movs	r2, #0
- 8002240:	819a      	strh	r2, [r3, #12]
-  if (BSP_COM_Init(COM1, &BspCOMInit) != BSP_ERROR_NONE)
- 8002242:	4998      	ldr	r1, [pc, #608]	@ (80024a4 <main+0x2bc>)
- 8002244:	2000      	movs	r0, #0
- 8002246:	f001 ff85 	bl	8004154 <BSP_COM_Init>
- 800224a:	4603      	mov	r3, r0
- 800224c:	2b00      	cmp	r3, #0
- 800224e:	d001      	beq.n	8002254 <main+0x6c>
-  {
-    Error_Handler();
- 8002250:	f000 fdd2 	bl	8002df8 <Error_Handler>
-  }
-
   /* USER CODE BEGIN 2 */
 
   /* Initialize leds */
   BSP_LED_Init(LED_GREEN);
- 8002254:	2000      	movs	r0, #0
- 8002256:	f001 fe25 	bl	8003ea4 <BSP_LED_Init>
+ 8002222:	2000      	movs	r0, #0
+ 8002224:	f001 fe3e 	bl	8003ea4 <BSP_LED_Init>
   BSP_LED_Init(LED_YELLOW);
- 800225a:	2001      	movs	r0, #1
- 800225c:	f001 fe22 	bl	8003ea4 <BSP_LED_Init>
+ 8002228:	2001      	movs	r0, #1
+ 800222a:	f001 fe3b 	bl	8003ea4 <BSP_LED_Init>
   BSP_LED_Init(LED_RED);
- 8002260:	2002      	movs	r0, #2
- 8002262:	f001 fe1f 	bl	8003ea4 <BSP_LED_Init>
+ 800222e:	2002      	movs	r0, #2
+ 8002230:	f001 fe38 	bl	8003ea4 <BSP_LED_Init>
 
   /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
   BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
- 8002266:	2101      	movs	r1, #1
- 8002268:	2000      	movs	r0, #0
- 800226a:	f001 fee5 	bl	8004038 <BSP_PB_Init>
+ 8002234:	2101      	movs	r1, #1
+ 8002236:	2000      	movs	r0, #0
+ 8002238:	f001 fefe 	bl	8004038 <BSP_PB_Init>
 
   /* Initialize RTC Service (DS3231) */
   RTC_Service_Init(&hi2c1);
- 800226e:	488e      	ldr	r0, [pc, #568]	@ (80024a8 <main+0x2c0>)
- 8002270:	f007 fb70 	bl	8009954 <RTC_Service_Init>
+ 800223c:	4899      	ldr	r0, [pc, #612]	@ (80024a4 <main+0x2bc>)
+ 800223e:	f007 fb89 	bl	8009954 <RTC_Service_Init>
   RTC_Service_SetDateTime(&now);
   */
 
   /* Initialize Storage */
 
   Storage_Status_t storageStatus = Storage_Init();
- 8002274:	f014 f830 	bl	80162d8 <Storage_Init>
- 8002278:	4603      	mov	r3, r0
- 800227a:	713b      	strb	r3, [r7, #4]
+ 8002242:	f014 f849 	bl	80162d8 <Storage_Init>
+ 8002246:	4603      	mov	r3, r0
+ 8002248:	713b      	strb	r3, [r7, #4]
 
   if ((storageStatus == STORAGE_SD_ERROR) ||
- 800227c:	793b      	ldrb	r3, [r7, #4]
- 800227e:	2b01      	cmp	r3, #1
- 8002280:	d002      	beq.n	8002288 <main+0xa0>
- 8002282:	793b      	ldrb	r3, [r7, #4]
- 8002284:	2b02      	cmp	r3, #2
- 8002286:	d106      	bne.n	8002296 <main+0xae>
+ 800224a:	793b      	ldrb	r3, [r7, #4]
+ 800224c:	2b01      	cmp	r3, #1
+ 800224e:	d002      	beq.n	8002256 <main+0x6e>
+ 8002250:	793b      	ldrb	r3, [r7, #4]
+ 8002252:	2b02      	cmp	r3, #2
+ 8002254:	d106      	bne.n	8002264 <main+0x7c>
 	  (storageStatus == STORAGE_MOUNT_ERROR))
   {
 	  sdReady = false;
- 8002288:	4b88      	ldr	r3, [pc, #544]	@ (80024ac <main+0x2c4>)
- 800228a:	2200      	movs	r2, #0
- 800228c:	701a      	strb	r2, [r3, #0]
+ 8002256:	4b94      	ldr	r3, [pc, #592]	@ (80024a8 <main+0x2c0>)
+ 8002258:	2200      	movs	r2, #0
+ 800225a:	701a      	strb	r2, [r3, #0]
 	  BSP_LED_On(LED_RED);
- 800228e:	2002      	movs	r0, #2
- 8002290:	f001 fe7e 	bl	8003f90 <BSP_LED_On>
- 8002294:	e00b      	b.n	80022ae <main+0xc6>
+ 800225c:	2002      	movs	r0, #2
+ 800225e:	f001 fe97 	bl	8003f90 <BSP_LED_On>
+ 8002262:	e00b      	b.n	800227c <main+0x94>
   }
   else if (storageStatus != STORAGE_OK)
- 8002296:	793b      	ldrb	r3, [r7, #4]
- 8002298:	2b00      	cmp	r3, #0
- 800229a:	d002      	beq.n	80022a2 <main+0xba>
+ 8002264:	793b      	ldrb	r3, [r7, #4]
+ 8002266:	2b00      	cmp	r3, #0
+ 8002268:	d002      	beq.n	8002270 <main+0x88>
   {
 	  Error_Handler();
- 800229c:	f000 fdac 	bl	8002df8 <Error_Handler>
- 80022a0:	e005      	b.n	80022ae <main+0xc6>
+ 800226a:	f000 fdc5 	bl	8002df8 <Error_Handler>
+ 800226e:	e005      	b.n	800227c <main+0x94>
   }
   else
   {
 	  sdReady = true;
- 80022a2:	4b82      	ldr	r3, [pc, #520]	@ (80024ac <main+0x2c4>)
- 80022a4:	2201      	movs	r2, #1
- 80022a6:	701a      	strb	r2, [r3, #0]
+ 8002270:	4b8d      	ldr	r3, [pc, #564]	@ (80024a8 <main+0x2c0>)
+ 8002272:	2201      	movs	r2, #1
+ 8002274:	701a      	strb	r2, [r3, #0]
 	  BSP_LED_Off(LED_RED);
- 80022a8:	2002      	movs	r0, #2
- 80022aa:	f001 fe9b 	bl	8003fe4 <BSP_LED_Off>
+ 8002276:	2002      	movs	r0, #2
+ 8002278:	f001 feb4 	bl	8003fe4 <BSP_LED_Off>
   }
 
   /* Initialize Thermo Driver */
 
   ThermoDriver_Init();
- 80022ae:	f015 fa27 	bl	8017700 <ThermoDriver_Init>
+ 800227c:	f015 fa40 	bl	8017700 <ThermoDriver_Init>
 
   /* Initialize PortManager */
 
   PortManager_Init();
- 80022b2:	f7fe feef 	bl	8001094 <PortManager_Init>
+ 8002280:	f7fe ff08 	bl	8001094 <PortManager_Init>
 
   /* Register configured active ports */
 
   for (uint8_t i = 0U;
- 80022b6:	2300      	movs	r3, #0
- 80022b8:	71fb      	strb	r3, [r7, #7]
- 80022ba:	e02c      	b.n	8002316 <main+0x12e>
+ 8002284:	2300      	movs	r3, #0
+ 8002286:	71fb      	strb	r3, [r7, #7]
+ 8002288:	e02c      	b.n	80022e4 <main+0xfc>
        i < (sizeof(portConfiguration) / sizeof(portConfiguration[0]));
        i++)
   {
       if (!portConfiguration[i].active)
- 80022bc:	79fb      	ldrb	r3, [r7, #7]
- 80022be:	4a7c      	ldr	r2, [pc, #496]	@ (80024b0 <main+0x2c8>)
- 80022c0:	00db      	lsls	r3, r3, #3
- 80022c2:	4413      	add	r3, r2
- 80022c4:	785b      	ldrb	r3, [r3, #1]
- 80022c6:	f083 0301 	eor.w	r3, r3, #1
- 80022ca:	b2db      	uxtb	r3, r3
- 80022cc:	2b00      	cmp	r3, #0
- 80022ce:	d11e      	bne.n	800230e <main+0x126>
+ 800228a:	79fb      	ldrb	r3, [r7, #7]
+ 800228c:	4a87      	ldr	r2, [pc, #540]	@ (80024ac <main+0x2c4>)
+ 800228e:	00db      	lsls	r3, r3, #3
+ 8002290:	4413      	add	r3, r2
+ 8002292:	785b      	ldrb	r3, [r3, #1]
+ 8002294:	f083 0301 	eor.w	r3, r3, #1
+ 8002298:	b2db      	uxtb	r3, r3
+ 800229a:	2b00      	cmp	r3, #0
+ 800229c:	d11e      	bne.n	80022dc <main+0xf4>
       {
           continue;
       }
 
       if (portConfiguration[i].driver == NULL)
- 80022d0:	79fb      	ldrb	r3, [r7, #7]
- 80022d2:	4a77      	ldr	r2, [pc, #476]	@ (80024b0 <main+0x2c8>)
- 80022d4:	00db      	lsls	r3, r3, #3
- 80022d6:	4413      	add	r3, r2
- 80022d8:	685b      	ldr	r3, [r3, #4]
- 80022da:	2b00      	cmp	r3, #0
- 80022dc:	d101      	bne.n	80022e2 <main+0xfa>
+ 800229e:	79fb      	ldrb	r3, [r7, #7]
+ 80022a0:	4a82      	ldr	r2, [pc, #520]	@ (80024ac <main+0x2c4>)
+ 80022a2:	00db      	lsls	r3, r3, #3
+ 80022a4:	4413      	add	r3, r2
+ 80022a6:	685b      	ldr	r3, [r3, #4]
+ 80022a8:	2b00      	cmp	r3, #0
+ 80022aa:	d101      	bne.n	80022b0 <main+0xc8>
       {
           Error_Handler();
- 80022de:	f000 fd8b 	bl	8002df8 <Error_Handler>
+ 80022ac:	f000 fda4 	bl	8002df8 <Error_Handler>
       }
 
       if (!PortManager_RegisterPort(
- 80022e2:	79fb      	ldrb	r3, [r7, #7]
+ 80022b0:	79fb      	ldrb	r3, [r7, #7]
               portConfiguration[i].port,
- 80022e4:	4a72      	ldr	r2, [pc, #456]	@ (80024b0 <main+0x2c8>)
- 80022e6:	f812 2033 	ldrb.w	r2, [r2, r3, lsl #3]
+ 80022b2:	4a7e      	ldr	r2, [pc, #504]	@ (80024ac <main+0x2c4>)
+ 80022b4:	f812 2033 	ldrb.w	r2, [r2, r3, lsl #3]
       if (!PortManager_RegisterPort(
- 80022ea:	79fb      	ldrb	r3, [r7, #7]
+ 80022b8:	79fb      	ldrb	r3, [r7, #7]
               portConfiguration[i].driver))
- 80022ec:	4970      	ldr	r1, [pc, #448]	@ (80024b0 <main+0x2c8>)
- 80022ee:	00db      	lsls	r3, r3, #3
- 80022f0:	440b      	add	r3, r1
- 80022f2:	685b      	ldr	r3, [r3, #4]
+ 80022ba:	497c      	ldr	r1, [pc, #496]	@ (80024ac <main+0x2c4>)
+ 80022bc:	00db      	lsls	r3, r3, #3
+ 80022be:	440b      	add	r3, r1
+ 80022c0:	685b      	ldr	r3, [r3, #4]
       if (!PortManager_RegisterPort(
- 80022f4:	4619      	mov	r1, r3
- 80022f6:	4610      	mov	r0, r2
- 80022f8:	f7fe ff1e 	bl	8001138 <PortManager_RegisterPort>
- 80022fc:	4603      	mov	r3, r0
- 80022fe:	f083 0301 	eor.w	r3, r3, #1
- 8002302:	b2db      	uxtb	r3, r3
- 8002304:	2b00      	cmp	r3, #0
- 8002306:	d003      	beq.n	8002310 <main+0x128>
+ 80022c2:	4619      	mov	r1, r3
+ 80022c4:	4610      	mov	r0, r2
+ 80022c6:	f7fe ff37 	bl	8001138 <PortManager_RegisterPort>
+ 80022ca:	4603      	mov	r3, r0
+ 80022cc:	f083 0301 	eor.w	r3, r3, #1
+ 80022d0:	b2db      	uxtb	r3, r3
+ 80022d2:	2b00      	cmp	r3, #0
+ 80022d4:	d003      	beq.n	80022de <main+0xf6>
       {
           Error_Handler();
- 8002308:	f000 fd76 	bl	8002df8 <Error_Handler>
- 800230c:	e000      	b.n	8002310 <main+0x128>
+ 80022d6:	f000 fd8f 	bl	8002df8 <Error_Handler>
+ 80022da:	e000      	b.n	80022de <main+0xf6>
           continue;
- 800230e:	bf00      	nop
+ 80022dc:	bf00      	nop
        i++)
- 8002310:	79fb      	ldrb	r3, [r7, #7]
- 8002312:	3301      	adds	r3, #1
- 8002314:	71fb      	strb	r3, [r7, #7]
+ 80022de:	79fb      	ldrb	r3, [r7, #7]
+ 80022e0:	3301      	adds	r3, #1
+ 80022e2:	71fb      	strb	r3, [r7, #7]
        i < (sizeof(portConfiguration) / sizeof(portConfiguration[0]));
- 8002316:	79fb      	ldrb	r3, [r7, #7]
- 8002318:	2b04      	cmp	r3, #4
- 800231a:	d9cf      	bls.n	80022bc <main+0xd4>
+ 80022e4:	79fb      	ldrb	r3, [r7, #7]
+ 80022e6:	2b04      	cmp	r3, #4
+ 80022e8:	d9cf      	bls.n	800228a <main+0xa2>
+      }
+  }
   /* USER CODE END 2 */
 
+  /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
+  BspCOMInit.BaudRate   = 115200;
+ 80022ea:	4b71      	ldr	r3, [pc, #452]	@ (80024b0 <main+0x2c8>)
+ 80022ec:	f44f 32e1 	mov.w	r2, #115200	@ 0x1c200
+ 80022f0:	601a      	str	r2, [r3, #0]
+  BspCOMInit.WordLength = COM_WORDLENGTH_8B;
+ 80022f2:	4b6f      	ldr	r3, [pc, #444]	@ (80024b0 <main+0x2c8>)
+ 80022f4:	2200      	movs	r2, #0
+ 80022f6:	605a      	str	r2, [r3, #4]
+  BspCOMInit.StopBits   = COM_STOPBITS_1;
+ 80022f8:	4b6d      	ldr	r3, [pc, #436]	@ (80024b0 <main+0x2c8>)
+ 80022fa:	2200      	movs	r2, #0
+ 80022fc:	811a      	strh	r2, [r3, #8]
+  BspCOMInit.Parity     = COM_PARITY_NONE;
+ 80022fe:	4b6c      	ldr	r3, [pc, #432]	@ (80024b0 <main+0x2c8>)
+ 8002300:	2200      	movs	r2, #0
+ 8002302:	815a      	strh	r2, [r3, #10]
+  BspCOMInit.HwFlowCtl  = COM_HWCONTROL_NONE;
+ 8002304:	4b6a      	ldr	r3, [pc, #424]	@ (80024b0 <main+0x2c8>)
+ 8002306:	2200      	movs	r2, #0
+ 8002308:	819a      	strh	r2, [r3, #12]
+  if (BSP_COM_Init(COM1, &BspCOMInit) != BSP_ERROR_NONE)
+ 800230a:	4969      	ldr	r1, [pc, #420]	@ (80024b0 <main+0x2c8>)
+ 800230c:	2000      	movs	r0, #0
+ 800230e:	f001 ff21 	bl	8004154 <BSP_COM_Init>
+ 8002312:	4603      	mov	r3, r0
+ 8002314:	2b00      	cmp	r3, #0
+ 8002316:	d001      	beq.n	800231c <main+0x134>
+  {
+    Error_Handler();
+ 8002318:	f000 fd6e 	bl	8002df8 <Error_Handler>
+  }
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   printf("[BOOT] SD=%d RTC_Valid=%d\r\n", sdReady ? 1 : 0, RTC_Service_IsTimeValid() ? 1 : 0);
- 800231c:	4b63      	ldr	r3, [pc, #396]	@ (80024ac <main+0x2c4>)
+ 800231c:	4b62      	ldr	r3, [pc, #392]	@ (80024a8 <main+0x2c0>)
  800231e:	781b      	ldrb	r3, [r3, #0]
  8002320:	461c      	mov	r4, r3
  8002322:	f007 fba7 	bl	8009a74 <RTC_Service_IsTimeValid>
@@ -4962,7 +4963,7 @@ int main(void)
  8002334:	781b      	ldrb	r3, [r3, #0]
  8002336:	71bb      	strb	r3, [r7, #6]
   UpdateSystemStatusLeds(lastAcquisitionState, sdReady);
- 8002338:	4b5c      	ldr	r3, [pc, #368]	@ (80024ac <main+0x2c4>)
+ 8002338:	4b5b      	ldr	r3, [pc, #364]	@ (80024a8 <main+0x2c0>)
  800233a:	781a      	ldrb	r2, [r3, #0]
  800233c:	79bb      	ldrb	r3, [r7, #6]
  800233e:	4611      	mov	r1, r2
@@ -4993,7 +4994,7 @@ int main(void)
         {
             /* Transición PAUSA -> ACTIVO: remontar solo si estaba desmontada o en error */
             if (!sdReady || sdSafeToRemove || ThermoDriver_HasStorageAlarm())
- 800235e:	4b53      	ldr	r3, [pc, #332]	@ (80024ac <main+0x2c4>)
+ 800235e:	4b52      	ldr	r3, [pc, #328]	@ (80024a8 <main+0x2c0>)
  8002360:	781b      	ldrb	r3, [r3, #0]
  8002362:	f083 0301 	eor.w	r3, r3, #1
  8002366:	b2db      	uxtb	r3, r3
@@ -5023,7 +5024,7 @@ int main(void)
                     (remountStatus == STORAGE_MOUNT_ERROR))
                 {
                     sdReady = false;
- 8002392:	4b46      	ldr	r3, [pc, #280]	@ (80024ac <main+0x2c4>)
+ 8002392:	4b45      	ldr	r3, [pc, #276]	@ (80024a8 <main+0x2c0>)
  8002394:	2200      	movs	r2, #0
  8002396:	701a      	strb	r2, [r3, #0]
                     acquisitionActive = false;
@@ -5047,7 +5048,7 @@ int main(void)
  80023b2:	d11f      	bne.n	80023f4 <main+0x20c>
                 {
                     sdReady = true;
- 80023b4:	4b3d      	ldr	r3, [pc, #244]	@ (80024ac <main+0x2c4>)
+ 80023b4:	4b3c      	ldr	r3, [pc, #240]	@ (80024a8 <main+0x2c0>)
  80023b6:	2201      	movs	r2, #1
  80023b8:	701a      	strb	r2, [r3, #0]
                     sdSafeToRemove = false;
@@ -5098,7 +5099,7 @@ int main(void)
  80023f6:	797b      	ldrb	r3, [r7, #5]
  80023f8:	71bb      	strb	r3, [r7, #6]
         UpdateSystemStatusLeds(currentAcquisitionState, sdReady);
- 80023fa:	4b2c      	ldr	r3, [pc, #176]	@ (80024ac <main+0x2c4>)
+ 80023fa:	4b2b      	ldr	r3, [pc, #172]	@ (80024a8 <main+0x2c0>)
  80023fc:	781a      	ldrb	r2, [r3, #0]
  80023fe:	797b      	ldrb	r3, [r7, #5]
  8002400:	4611      	mov	r1, r2
@@ -5109,7 +5110,7 @@ int main(void)
  8002408:	797b      	ldrb	r3, [r7, #5]
  800240a:	2b00      	cmp	r3, #0
  800240c:	d005      	beq.n	800241a <main+0x232>
- 800240e:	4b27      	ldr	r3, [pc, #156]	@ (80024ac <main+0x2c4>)
+ 800240e:	4b26      	ldr	r3, [pc, #152]	@ (80024a8 <main+0x2c0>)
  8002410:	781b      	ldrb	r3, [r3, #0]
  8002412:	2b00      	cmp	r3, #0
  8002414:	d001      	beq.n	800241a <main+0x232>
@@ -5150,7 +5151,7 @@ int main(void)
  8002444:	b2db      	uxtb	r3, r3
  8002446:	2b00      	cmp	r3, #0
  8002448:	d017      	beq.n	800247a <main+0x292>
- 800244a:	4b18      	ldr	r3, [pc, #96]	@ (80024ac <main+0x2c4>)
+ 800244a:	4b17      	ldr	r3, [pc, #92]	@ (80024a8 <main+0x2c0>)
  800244c:	781b      	ldrb	r3, [r3, #0]
  800244e:	2b00      	cmp	r3, #0
  8002450:	d013      	beq.n	800247a <main+0x292>
@@ -5177,7 +5178,7 @@ int main(void)
     }
 
     if (!sdReady || ThermoDriver_HasStorageAlarm())
- 800247a:	4b0c      	ldr	r3, [pc, #48]	@ (80024ac <main+0x2c4>)
+ 800247a:	4b0b      	ldr	r3, [pc, #44]	@ (80024a8 <main+0x2c0>)
  800247c:	781b      	ldrb	r3, [r3, #0]
  800247e:	f083 0301 	eor.w	r3, r3, #1
  8002482:	b2db      	uxtb	r3, r3
@@ -5201,10 +5202,10 @@ int main(void)
   {
  80024a0:	e751      	b.n	8002346 <main+0x15e>
  80024a2:	bf00      	nop
- 80024a4:	20000df8 	.word	0x20000df8
- 80024a8:	20000e08 	.word	0x20000e08
- 80024ac:	20001519 	.word	0x20001519
- 80024b0:	0801b200 	.word	0x0801b200
+ 80024a4:	20000e08 	.word	0x20000e08
+ 80024a8:	20001519 	.word	0x20001519
+ 80024ac:	0801b200 	.word	0x0801b200
+ 80024b0:	20000df8 	.word	0x20000df8
  80024b4:	0801adf4 	.word	0x0801adf4
  80024b8:	20000000 	.word	0x20000000
  80024bc:	20001520 	.word	0x20001520
@@ -56976,10 +56977,10 @@ __STATIC_FORCEINLINE uint32_t __get_PRIMASK(void)
  8016f60:	78fb      	ldrb	r3, [r7, #3]
  8016f62:	2b00      	cmp	r3, #0
  8016f64:	d01e      	beq.n	8016fa4 <Thermo_FlushAverages+0x15c>
-        {
-            /*
-             * En cierre forzado por pausa, calculamos cuántas muestras debieron
-             * llegar en el tiempo real transcurrido desde la primera muestra.
+             * ya se cuenta aquí, de modo que valid_pct < 1.000 refleja cobertura
+             * real y no un error de cálculo. No sustituir por un redondeo
+             * simple (elapsed/period o (elapsed + period/2)/period): ambos
+             * ocultan muestras descartadas o sobreestiman las esperadas.
              */
             uint32_t elapsedMs = (uint32_t)(currentTick - startTickSnapshot);
  8016f66:	687a      	ldr	r2, [r7, #4]

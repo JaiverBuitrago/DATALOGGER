@@ -8248,37 +8248,37 @@ LOAD C:/ST/STM32CubeIDE_2.1.1/STM32CubeIDE/plugins/com.st.stm32cube.ide.mcu.exte
 
 .debug_line     0x00000000    0x29001
  .debug_line    0x00000000     0x136e ./Core/Src/PortManager.o
- .debug_line    0x0000136e     0x1258 ./Core/Src/main.o
- .debug_line    0x000025c6      0xe17 ./Core/Src/stm32h5xx_hal_msp.o
- .debug_line    0x000033dd      0xb58 ./Core/Src/stm32h5xx_it.o
- .debug_line    0x00003f35      0x8b1 ./Core/Src/syscalls.o
- .debug_line    0x000047e6      0x58d ./Core/Src/sysmem.o
- .debug_line    0x00004d73      0xa57 ./Core/Src/system_stm32h5xx.o
- .debug_line    0x000057ca       0x7d ./Core/Startup/startup_stm32h563zitx.o
- .debug_line    0x00005847      0xd14 ./Drivers/BSP/STM32H5xx_Nucleo/stm32h5xx_nucleo.o
- .debug_line    0x0000655b      0xaca ./Drivers/FatFs/diskio.o
- .debug_line    0x00007025     0x4d45 ./Drivers/FatFs/ff.o
- .debug_line    0x0000bd6a      0x558 ./Drivers/FatFs/ffunicode.o
- .debug_line    0x0000c2c2      0xb67 ./Drivers/RTC_I2C/ds3231.o
- .debug_line    0x0000ce29      0xc23 ./Drivers/RTC_I2C/rtc_service.o
- .debug_line    0x0000da4c      0xcca ./Drivers/SD_SPI/sd_spi.o
- .debug_line    0x0000e716      0xfee ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal.o
- .debug_line    0x0000f704      0xf1d ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_cortex.o
- .debug_line    0x00010621     0x1374 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_dma.o
- .debug_line    0x00011995     0x284d ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_dma_ex.o
- .debug_line    0x000141e2      0xd12 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_exti.o
- .debug_line    0x00014ef4      0xcd7 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_gpio.o
- .debug_line    0x00015bcb     0x3bbb ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_i2c.o
- .debug_line    0x00019786      0xa57 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_i2c_ex.o
- .debug_line    0x0001a1dd      0xbbd ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_icache.o
- .debug_line    0x0001ad9a      0xdf8 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_pwr_ex.o
- .debug_line    0x0001bb92     0x1466 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_rcc.o
- .debug_line    0x0001cff8     0x2efe ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_rcc_ex.o
- .debug_line    0x0001fef6     0x26b4 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_spi.o
- .debug_line    0x000225aa     0x35c4 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_uart.o
- .debug_line    0x00025b6e      0xe40 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_uart_ex.o
- .debug_line    0x000269ae      0xe80 ./Drivers/STORAGE/storage.o
- .debug_line    0x0002782e     0x17d3 ./Drivers/Sensors/Src/ThermoDriver.o
+ .debug_line    0x0000136e     0x1256 ./Core/Src/main.o
+ .debug_line    0x000025c4      0xe17 ./Core/Src/stm32h5xx_hal_msp.o
+ .debug_line    0x000033db      0xb58 ./Core/Src/stm32h5xx_it.o
+ .debug_line    0x00003f33      0x8b1 ./Core/Src/syscalls.o
+ .debug_line    0x000047e4      0x58d ./Core/Src/sysmem.o
+ .debug_line    0x00004d71      0xa57 ./Core/Src/system_stm32h5xx.o
+ .debug_line    0x000057c8       0x7d ./Core/Startup/startup_stm32h563zitx.o
+ .debug_line    0x00005845      0xd14 ./Drivers/BSP/STM32H5xx_Nucleo/stm32h5xx_nucleo.o
+ .debug_line    0x00006559      0xaca ./Drivers/FatFs/diskio.o
+ .debug_line    0x00007023     0x4d45 ./Drivers/FatFs/ff.o
+ .debug_line    0x0000bd68      0x558 ./Drivers/FatFs/ffunicode.o
+ .debug_line    0x0000c2c0      0xb67 ./Drivers/RTC_I2C/ds3231.o
+ .debug_line    0x0000ce27      0xc23 ./Drivers/RTC_I2C/rtc_service.o
+ .debug_line    0x0000da4a      0xcca ./Drivers/SD_SPI/sd_spi.o
+ .debug_line    0x0000e714      0xfee ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal.o
+ .debug_line    0x0000f702      0xf1d ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_cortex.o
+ .debug_line    0x0001061f     0x1374 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_dma.o
+ .debug_line    0x00011993     0x284d ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_dma_ex.o
+ .debug_line    0x000141e0      0xd12 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_exti.o
+ .debug_line    0x00014ef2      0xcd7 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_gpio.o
+ .debug_line    0x00015bc9     0x3bbb ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_i2c.o
+ .debug_line    0x00019784      0xa57 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_i2c_ex.o
+ .debug_line    0x0001a1db      0xbbd ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_icache.o
+ .debug_line    0x0001ad98      0xdf8 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_pwr_ex.o
+ .debug_line    0x0001bb90     0x1466 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_rcc.o
+ .debug_line    0x0001cff6     0x2efe ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_rcc_ex.o
+ .debug_line    0x0001fef4     0x26b4 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_spi.o
+ .debug_line    0x000225a8     0x35c4 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_uart.o
+ .debug_line    0x00025b6c      0xe40 ./Drivers/STM32H5xx_HAL_Driver/Src/stm32h5xx_hal_uart_ex.o
+ .debug_line    0x000269ac      0xe80 ./Drivers/STORAGE/storage.o
+ .debug_line    0x0002782c     0x17d5 ./Drivers/Sensors/Src/ThermoDriver.o
 
 .debug_str      0x00000000   0x142edf
  .debug_str     0x00000000   0x142edf ./Core/Src/PortManager.o

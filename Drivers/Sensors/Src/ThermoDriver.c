@@ -777,8 +777,14 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
         if (force)
         {
             /*
-             * En cierre forzado por pausa, calculamos cuántas muestras debieron
-             * llegar en el tiempo real transcurrido desde la primera muestra.
+             * En cierre forzado por pausa, expectedPartial cuenta los huecos
+             * de ejecución dentro de [primera muestra, pausa]: t=0, 5, 10... s.
+             * La fórmula es deliberadamente conservadora: si una muestra estaba
+             * en vuelo al pausar, PortManager_OnPause() la descarta y ese hueco
+             * ya se cuenta aquí, de modo que valid_pct < 1.000 refleja cobertura
+             * real y no un error de cálculo. No sustituir por un redondeo
+             * simple (elapsed/period o (elapsed + period/2)/period): ambos
+             * ocultan muestras descartadas o sobreestiman las esperadas.
              */
             uint32_t elapsedMs = (uint32_t)(currentTick - startTickSnapshot);
             uint32_t expectedPartial = (elapsedMs / THERMO_COMMAND_PERIOD_MS) + 1U;
