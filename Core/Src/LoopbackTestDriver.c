@@ -34,12 +34,15 @@ volatile uint8_t LoopbackTest_LastResult = LOOPBACK_RESULT_NONE;
  * ========================================================= */
 
 static void LoopbackTest_ProcessResponse(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     bool responseMatches = true;
     uint16_t copyLength = length;
+
+    (void)port;
 
     if (data == NULL)
     {

@@ -16,12 +16,14 @@ Referencia extraída de `Drivers/Sensors/Src/ThermoDriver.c` y `ZProbe/Thermo.py
 
 | Modelo | Byte Init | Comando(s) TX | Gas(es) CSV | Archivo CSV |
 | :--- | :--- | :--- | :--- | :--- |
-| **Thermo 43C** | `0xAB` | `0xAB, 's', 'o', '2', 0x0D` | `SO2` | `T43C.CSV` |
-| **Thermo 42C** | `0xAA` | `0xAA, 'n', 'o', 0x0D`<br>`0xAA, 'n', 'o', 'x', 0x0D` | `NO`, `NO2` (`NOx - NO`), `NOX` | `T42C.CSV` |
-| **Thermo 48C** | `0xB0` | `0xB0, 'c', 'o', 0x0D` | `CO` | `T48C.CSV` |
-| **Thermo 48I** | `0xB1` | `0xB1, 'c', 'o', 0x0D` | `CO` | `T48I.CSV` |
-| **Thermo 49C** | `0xB1` | `0xB1, 'o', '3', 0x0D` | `O3` | `T49C.CSV` |
-| **Thermo 49I** | `0xB2` | `0xB2, 'o', '3', 0x0D` | `O3` | `T49I.CSV` |
+| **Thermo 43C** | `0xAB` | `0xAB, 's', 'o', '2', 0x0D` | `SO2` | `P<puerto>_TH43C.csv` |
+| **Thermo 42C** | `0xAA` | `0xAA, 'n', 'o', 0x0D`<br>`0xAA, 'n', 'o', 'x', 0x0D` | `NO`, `NO2` (`NOx - NO`), `NOX` | `P<puerto>_TH42C.csv` |
+| **Thermo 48C** | `0xB0` | `0xB0, 'c', 'o', 0x0D` | `CO` | `P<puerto>_TH48C.csv` |
+| **Thermo 48I** | `0xB1` | `0xB1, 'c', 'o', 0x0D` | `CO` | `P<puerto>_TH48I.csv` |
+| **Thermo 49C** | `0xB1` | `0xB1, 'o', '3', 0x0D` | `O3` | `P<puerto>_TH49C.csv` |
+| **Thermo 49I** | `0xB2` | `0xB2, 'o', '3', 0x0D` | `O3` | `P<puerto>_TH49I.csv` |
+
+- **Fichero por puerto:** `<puerto>` es 1..5 (PORT_1..PORT_5), p. ej. `P5_TH42C.csv`. Cada puerto tiene su propio buffer de lote (~15 filas) y su propio timestamp/acumulador, de modo que dos unidades del mismo modelo en puertos distintos no se mezclan.
 
 - **Cálculo en 42C:** El analizador entrega `NO` y `NOx`; `NO2` se calcula internamente como `NOx - NO`. Si por ruido de cero `NOx < NO` ligeramente, acotar `NO2 >= 0.0f` cuando esté dentro del margen de tolerancia.
 

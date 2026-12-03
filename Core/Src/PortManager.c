@@ -105,6 +105,7 @@ typedef struct
     uint16_t readyLength;
 
     void (*readyCallback)(
+        uint8_t port,
         const uint8_t *data,
         uint16_t length
     );
@@ -1176,7 +1177,8 @@ static void PortManager_ProcessPort(
 
             if (port == &ports[PORT_5])
             {
-                printf("[PORT5] RX cmd=%u len=%u\r\n",
+                printf("[PORT%u] RX cmd=%u len=%u\r\n",
+                       (unsigned int)(port - &ports[0]) + 1U,
                        (unsigned int)port->currentCommand,
                        (unsigned int)port->receivedLength);
             }
@@ -1199,7 +1201,8 @@ static void PortManager_ProcessPort(
 
             if (port == &ports[PORT_5])
             {
-                printf("[PORT5] TIMEOUT cmd=%u\r\n",
+                printf("[PORT%u] TIMEOUT cmd=%u\r\n",
+                       (unsigned int)(port - &ports[0]) + 1U,
                        (unsigned int)port->currentCommand);
             }
 
@@ -1221,7 +1224,8 @@ static void PortManager_ProcessPort(
 
             if (port == &ports[PORT_5])
             {
-                printf("[PORT5] ERROR cmd=%u err=0x%08lX\r\n",
+                printf("[PORT%u] ERROR cmd=%u err=0x%08lX\r\n",
+                       (unsigned int)(port - &ports[0]) + 1U,
                        (unsigned int)port->currentCommand,
                        (unsigned long)port->uartErrorCode);
             }
@@ -1580,7 +1584,8 @@ void PortManager_Process(void)
         {
             uint8_t *bufferToProcess = port->readyRxBuffer;
             uint16_t lengthToProcess = port->readyLength;
-            void (*callback)(const uint8_t *, uint16_t) = port->readyCallback;
+            void (*callback)(uint8_t, const uint8_t *, uint16_t) =
+                port->readyCallback;
 
             port->processPending = false;
             port->readyRxBuffer  = NULL;
@@ -1589,7 +1594,7 @@ void PortManager_Process(void)
 
             if ((callback != NULL) && (bufferToProcess != NULL))
             {
-                callback(bufferToProcess, lengthToProcess);
+                callback(i, bufferToProcess, lengthToProcess);
             }
         }
     }

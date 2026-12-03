@@ -26,7 +26,7 @@ Ejecuta `tools/hil_loop.ps1` desde la raíz del proyecto:
   ```powershell
   powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action run -ListenSeconds 65
   ```
-  Verifica el cierre de la ventana de 60 s (`[THERMO] queued ... valid_pct=1.000`) y la escritura en microSD (`[THERMO] written T42C.CSV total=...`).
+  Verifica el cierre de la ventana de 60 s (`[THERMO] queued port=P5 ... valid_pct=1.000`). La escritura en microSD solo aparece al llenar el buffer de 15 filas (`[THERMO] written P5_TH42C.csv rows=15 ...`) o al pausar.
 
 ## 3. Depuración de Bloqueos / HardFault
 Ante cuelgues, `Error_Handler` o fallos de periféricos:

@@ -24,9 +24,10 @@ Usa siempre el script `tools/hil_loop.ps1` en lugar de invocar herramientas GUI:
 ## Protocolo de Pruebas en Caliente (SD)
 - El operador humano es quien inserta, extrae la microSD y pulsa el botón USER (azul) de la Nucleo; el agente solo observa telemetría y ordena cada acción.
 - Antes de retirar la tarjeta, el firmware debe haber desmontado la SD: espera `[SD] Safe to remove (unmounted)` (solo ocurre en pausa con la cola de CSV vacía).
+- **Escritura en lote por puerto:** cada sensor tiene su fichero `P<puerto>_<modelo>.csv` (p. ej. `P5_TH42C.csv`) y su propio buffer en RAM. En RUN solo se abre la SD al llenar el buffer del puerto (`THERMO_CSV_BUFFER_ROWS` = 15 filas, ~15 min). Es normal ver `[THERMO] queued port=P5 ... q=1..14` sin `written`; al llegar al umbral aparece `[THERMO] written P5_TH42C.csv rows=15 bytes=... total=...`. Al pausar se vuelca de inmediato todo lo pendiente (`rows=N`) antes del desmontaje.
 - Durante la prueba se valida en `COM3`:
-  - `[THERMO] queued ...` / `[THERMO] written ...` para la cola de almacenamiento.
-  - `[THERMO] SD not present (retry=N)` y `[THERMO] header err` / `write err` ante extracción en caliente.
+  - `[THERMO] queued port=P5 model=1 q=N` / `[THERMO] written P5_TH42C.csv rows=N` para el almacenamiento.
+  - `[THERMO] SD removed (pending=N)` (watchdog CMD58 cada 5 s), `[THERMO] SD not present (retry=N)` y `[THERMO] header err` / `write err` ante extracción en caliente.
   - `[STATE] PAUSE -> RUN (remount OK)` y ausencia de bloques de más de ~1 s al reinsertar.
-  - `[SD] Auto-pause (queue full)` si la cola (80 registros) se llena con la SD ausente.
+  - `[SD] Auto-pause (queue full)` si el buffer de un puerto (15 filas) se llena con la SD ausente.
 - Nunca desconectes la alimentación ni reinicies `Thermo.py` durante la prueba.

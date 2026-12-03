@@ -353,7 +353,7 @@ int main(void)
     }
 
 
-    ThermoDriver_StorageProcess();
+    ThermoDriver_StorageProcess(!currentAcquisitionState);
 
     /* Forzar pausa automática solo si la cola sigue llena tras intentar guardar */
     if (acquisitionActive && ThermoDriver_IsQueueFull())

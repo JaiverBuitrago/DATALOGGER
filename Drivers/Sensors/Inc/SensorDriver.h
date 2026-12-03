@@ -49,9 +49,11 @@ typedef struct
     /* Capacidad máxima del buffer RX */
     uint16_t maxResponseSize;
 
-    /* Procesamiento de respuesta */
-
+    /* Procesamiento de respuesta.
+     * port = índice 0-based del puerto UART que recibió la respuesta.
+     */
     void (*ProcessResponse)(
+        uint8_t port,
         const uint8_t *data,
         uint16_t length
     );

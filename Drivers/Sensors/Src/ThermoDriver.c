@@ -29,9 +29,20 @@
     ((THERMO_AVERAGING_PERIOD_MS >= THERMO_COMMAND_PERIOD_MS) ? \
      (THERMO_AVERAGING_PERIOD_MS / THERMO_COMMAND_PERIOD_MS) : 1U)
 
-/* 5U para pruebas rápidas; cambiar a 80U para respaldo en campo (16 min x 5 sensores) */
-#define THERMO_CSV_QUEUE_DEPTH               80U
+/*
+ * Un fichero CSV por puerto y modelo (p. ej. P5_TH42C.csv). Cada puerto
+ * acumula sus filas en RAM y las vuelca en un único f_open/f_write/f_close
+ * al llenar su buffer o al pausar la adquisición.
+ *
+ * THERMO_CSV_BUFFER_ROWS = 15 equivale a ~15 minutos de muestreo (1 fila/min)
+ * por sensor. Si la SD falta, al llenarse el buffer se dispara el auto-pause
+ * para no seguir acumulando en RAM ni perder datos.
+ */
+#define THERMO_PORT_COUNT                     8U
+#define THERMO_CSV_BUFFER_ROWS               15U
 #define THERMO_CSV_LINE_SIZE                 96U
+#define THERMO_CSV_BUFFER_SIZE \
+    (THERMO_CSV_BUFFER_ROWS * THERMO_CSV_LINE_SIZE)
 
 /*
  * Las mediciones de un analizador multigas deben pertenecer
@@ -44,6 +55,7 @@
 #define THERMO_STORAGE_RETRY_MS            1000U
 #define THERMO_STORAGE_RECOVERY_MS         5000U
 #define THERMO_STORAGE_MAX_RETRIES            3U
+#define THERMO_STORAGE_PRESENCE_MS         5000U
 
 #define THERMO_GAS_NO_BIT                  (1U << 0)
 #define THERMO_GAS_NO2_BIT                 (1U << 1)
@@ -71,7 +83,7 @@ typedef enum
 
 typedef struct
 {
-    const char *filename;
+    const char *tag;          /* Nombre corto para el CSV: TH42C -> P5_TH42C.csv */
     const char *csvHeader;
     uint8_t gasCount;
     uint8_t completeMask;
@@ -82,7 +94,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
 {
     [THERMO_MODEL_43C] =
     {
-        "T43C.CSV",
+        "TH43C",
         "timestamp,SO2,unit,valid_pct\r\n",
         1U,
         0x01U
@@ -95,7 +107,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
      */
     [THERMO_MODEL_42C] =
     {
-        "T42C.CSV",
+        "TH42C",
         "timestamp,NO,NO2,NOX,unit,valid_pct\r\n",
         3U,
         (THERMO_GAS_NO_BIT | THERMO_GAS_NOX_BIT)
@@ -103,7 +115,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
 
     [THERMO_MODEL_48C] =
     {
-        "T48C.CSV",
+        "TH48C",
         "timestamp,CO,unit,valid_pct\r\n",
         1U,
         0x01U
@@ -111,7 +123,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
 
     [THERMO_MODEL_48I] =
     {
-        "T48I.CSV",
+        "TH48I",
         "timestamp,CO,unit,valid_pct\r\n",
         1U,
         0x01U
@@ -119,7 +131,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
 
     [THERMO_MODEL_49C] =
     {
-        "T49C.CSV",
+        "TH49C",
         "timestamp,O3,unit,valid_pct\r\n",
         1U,
         0x01U
@@ -127,7 +139,7 @@ static const ThermoModelInfo_t thermoModelInfo[THERMO_MODEL_COUNT] =
 
     [THERMO_MODEL_49I] =
     {
-        "T49I.CSV",
+        "TH49I",
         "timestamp,O3,unit,valid_pct\r\n",
         1U,
         0x01U
@@ -146,11 +158,11 @@ typedef struct
     uint32_t firstMeasurementTick;
 } ThermoMeasurementSet_t;
 
-static ThermoMeasurementSet_t thermoMeasurementSets[THERMO_MODEL_COUNT];
+static ThermoMeasurementSet_t thermoMeasurementSets[THERMO_PORT_COUNT];
 
 
 /* =========================================================
- * Acumuladores en RAM para promediado temporal
+ * Acumuladores en RAM para promediado temporal (uno por puerto)
  * ========================================================= */
 
 typedef struct
@@ -160,35 +172,41 @@ typedef struct
     uint32_t windowStartTick;  /* Inicio de la ventana de promediado */
 } ThermoAccumulator_t;
 
-static ThermoAccumulator_t thermoAccumulators[THERMO_MODEL_COUNT];
+static ThermoAccumulator_t thermoAccumulators[THERMO_PORT_COUNT];
+
+/*
+ * Modelo detectado en cada puerto. Se fija con la primera respuesta y
+ * permite que dos unidades del mismo modelo en puertos distintos tengan
+ * acumuladores, conjuntos y ficheros CSV independientes.
+ */
+static ThermoModelId_t thermoPortModel[THERMO_PORT_COUNT];
+static bool thermoPortActive[THERMO_PORT_COUNT];
 
 
 /* =========================================================
- * Cola estática de registros CSV
+ * Buffer de lote por puerto (texto CSV concatenado)
  * ========================================================= */
 
 typedef struct
 {
     ThermoModelId_t model;
     uint16_t length;
-    char line[THERMO_CSV_LINE_SIZE];
-} ThermoCsvRecord_t;
+    uint8_t rows;
+    char data[THERMO_CSV_BUFFER_SIZE];
+} ThermoCsvBuffer_t;
 
-static ThermoCsvRecord_t thermoCsvQueue[THERMO_CSV_QUEUE_DEPTH];
-
-static uint8_t thermoQueueHead = 0U;
-static uint8_t thermoQueueTail = 0U;
-static uint8_t thermoQueueCount = 0U;
+static ThermoCsvBuffer_t thermoCsvBuffers[THERMO_PORT_COUNT];
 
 
 /* =========================================================
  * Estado de Storage y diagnóstico
  * ========================================================= */
 
-static bool thermoHeaderReady[THERMO_MODEL_COUNT];
+static bool thermoHeaderReady[THERMO_PORT_COUNT];
 
 static bool thermoStorageRetryPending = false;
 static uint32_t thermoStorageLastAttempt = 0U;
+static uint32_t thermoStorageLastPresenceCheck = 0U;
 static bool thermoStorageAlarmActive = false;
 static uint8_t thermoStorageRetryCount = 0U;
 
@@ -213,6 +231,7 @@ static bool Thermo_IsSampleValid(
 );
 
 static void Thermo_AccumulateValidSet(
+    uint8_t port,
     ThermoModelId_t model,
     const float *values,
     uint32_t currentTick
@@ -221,6 +240,7 @@ static void Thermo_AccumulateValidSet(
 static void Thermo_FlushAverages(uint32_t currentTick, bool force);
 
 static void Thermo_ProcessMeasurement(
+    uint8_t port,
     ThermoModelId_t model,
     uint8_t gasIndex,
     const char *expectedGas,
@@ -229,12 +249,22 @@ static void Thermo_ProcessMeasurement(
 );
 
 static bool Thermo_QueueCsvRow(
+    uint8_t port,
     ThermoModelId_t model,
     const float *values,
     float validRatio
 );
 
-static bool Thermo_EnsureCsvHeader(ThermoModelId_t model);
+static bool Thermo_FlushBuffers(uint32_t currentTick, bool flushAll);
+
+static bool Thermo_EnsureCsvHeader(uint8_t port, ThermoModelId_t model);
+
+static bool Thermo_BuildFilename(
+    uint8_t port,
+    ThermoModelId_t model,
+    char *destination,
+    size_t destinationSize
+);
 
 static bool Thermo_FormatConcentration(
     float value,
@@ -690,6 +720,7 @@ static bool Thermo_IsSampleValid(
 
 
 static void Thermo_AccumulateValidSet(
+    uint8_t port,
     ThermoModelId_t model,
     const float *values,
     uint32_t currentTick
@@ -698,13 +729,14 @@ static void Thermo_AccumulateValidSet(
     ThermoAccumulator_t *acc;
     uint8_t gasCount;
 
-    if (((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
+    if ((port >= THERMO_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
         (values == NULL))
     {
         return;
     }
 
-    acc = &thermoAccumulators[model];
+    acc = &thermoAccumulators[port];
     gasCount = thermoModelInfo[model].gasCount;
 
     /* Todos los canales del conjunto deben ser válidos antes de acumular */
@@ -734,10 +766,19 @@ static void Thermo_AccumulateValidSet(
 
 static void Thermo_FlushAverages(uint32_t currentTick, bool force)
 {
-    for (uint8_t i = 0U; i < (uint8_t)THERMO_MODEL_COUNT; i++)
+    for (uint8_t i = 0U; i < (uint8_t)THERMO_PORT_COUNT; i++)
     {
+        ThermoModelId_t model = thermoPortModel[i];
         ThermoAccumulator_t *acc = &thermoAccumulators[i];
-        uint8_t gasCount = thermoModelInfo[i].gasCount;
+        uint8_t gasCount;
+
+        if (!thermoPortActive[i] ||
+            ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT))
+        {
+            continue;
+        }
+
+        gasCount = thermoModelInfo[model].gasCount;
 
         /* Sección crítica breve para leer/reiniciar acumulador sin colisión con ISR */
         uint32_t primask = __get_PRIMASK();
@@ -812,7 +853,7 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
             validRatio = 1.0f;
         }
 
-        if (Thermo_QueueCsvRow((ThermoModelId_t)i, averages, validRatio))
+        if (Thermo_QueueCsvRow(i, model, averages, validRatio))
         {
             primask = __get_PRIMASK();
             __disable_irq();
@@ -830,11 +871,11 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
                 __enable_irq();
             }
         }
-        else if (thermoQueueCount >= THERMO_CSV_QUEUE_DEPTH)
+        else if (thermoCsvBuffers[i].rows >= THERMO_CSV_BUFFER_ROWS)
         {
             /*
-             * Cola llena (se activará pausa automática en main): descartar este
-             * tramo que no cupo para no mezclar minutos distintos al reanudar.
+             * Buffer del puerto lleno (se activará pausa automática en main):
+             * descartar este tramo que no cupo para no mezclar minutos.
              */
             primask = __get_PRIMASK();
             __disable_irq();
@@ -962,30 +1003,35 @@ static bool Thermo_FormatRatio(
 
 
 /* =========================================================
- * Encolar una fila CSV completa
+ * Añadir una fila CSV al buffer de lote del puerto
  * ========================================================= */
 
 static bool Thermo_QueueCsvRow(
+    uint8_t port,
     ThermoModelId_t model,
     const float *values,
     float validRatio
 )
 {
-    ThermoCsvRecord_t *record;
+    ThermoCsvBuffer_t *buffer;
 
+    char line[THERMO_CSV_LINE_SIZE];
     char timestampText[20];
     char formattedValues[3][20];
     char formattedRatio[12];
 
     int written;
 
-    if (((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
+    if ((port >= THERMO_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
         (values == NULL))
     {
         return false;
     }
 
-    if (thermoQueueCount >= THERMO_CSV_QUEUE_DEPTH)
+    buffer = &thermoCsvBuffers[port];
+
+    if (buffer->rows >= THERMO_CSV_BUFFER_ROWS)
     {
         thermoDiagnostics.queueOverflowCount++;
         return false;
@@ -1018,13 +1064,11 @@ static bool Thermo_QueueCsvRow(
         return false;
     }
 
-    record = &thermoCsvQueue[thermoQueueTail];
-
     if (thermoModelInfo[model].gasCount == 1U)
     {
         written = snprintf(
-            record->line,
-            sizeof(record->line),
+            line,
+            sizeof(line),
             "%s,%s,ppb,%s\r\n",
             timestampText,
             formattedValues[0],
@@ -1034,8 +1078,8 @@ static bool Thermo_QueueCsvRow(
     else
     {
         written = snprintf(
-            record->line,
-            sizeof(record->line),
+            line,
+            sizeof(line),
             "%s,%s,%s,%s,ppb,%s\r\n",
             timestampText,
             formattedValues[0],
@@ -1045,33 +1089,33 @@ static bool Thermo_QueueCsvRow(
         );
     }
 
-    if ((written <= 0) ||
-        ((size_t)written >= sizeof(record->line)))
+    if ((written <= 0) || ((size_t)written >= sizeof(line)))
     {
         thermoDiagnostics.formatErrorCount++;
         return false;
     }
 
-    record->model = model;
-    record->length = (uint16_t)written;
-
-    thermoQueueTail++;
-
-    if (thermoQueueTail >= THERMO_CSV_QUEUE_DEPTH)
+    if (((uint32_t)buffer->length + (uint32_t)written) >
+        THERMO_CSV_BUFFER_SIZE)
     {
-        thermoQueueTail = 0U;
+        thermoDiagnostics.queueOverflowCount++;
+        return false;
     }
 
-    thermoQueueCount++;
+    memcpy(&buffer->data[buffer->length], line, (size_t)written);
+    buffer->length = (uint16_t)(buffer->length + (uint16_t)written);
+    buffer->rows++;
+    buffer->model = model;
 
     /* Nuevo ciclo de guardado: habilitar una nueva ronda de hasta 3 intentos */
     thermoStorageRetryCount = 0U;
     thermoStorageRetryPending = false;
 
-    printf("[THERMO] queued model=%u q=%u line=%s",
+    printf("[THERMO] queued port=P%u model=%u q=%u line=%s",
+           (unsigned int)(port + 1U),
            (unsigned int)model,
-           (unsigned int)thermoQueueCount,
-           record->line);
+           (unsigned int)buffer->rows,
+           line);
 
     return true;
 }
@@ -1082,6 +1126,7 @@ static bool Thermo_QueueCsvRow(
  * ========================================================= */
 
 static void Thermo_ProcessMeasurement(
+    uint8_t port,
     ThermoModelId_t model,
     uint8_t gasIndex,
     const char *expectedGas,
@@ -1095,9 +1140,25 @@ static void Thermo_ProcessMeasurement(
     ThermoMeasurementSet_t *set;
     const ThermoModelInfo_t *info;
 
-    if ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT)
+    if ((port >= THERMO_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT))
     {
         return;
+    }
+
+    /*
+     * El modelo queda fijado por el primer dato recibido en el puerto.
+     * Si cambiara (no ocurre con un driver fijo por puerto), se reinicia
+     * el estado para no mezclar acumuladores ni conjuntos multigas.
+     */
+    if (!thermoPortActive[port] || (thermoPortModel[port] != model))
+    {
+        memset(&thermoMeasurementSets[port], 0,
+               sizeof(thermoMeasurementSets[port]));
+        memset(&thermoAccumulators[port], 0,
+               sizeof(thermoAccumulators[port]));
+        thermoPortModel[port] = model;
+        thermoPortActive[port] = true;
     }
 
     info = &thermoModelInfo[model];
@@ -1114,7 +1175,8 @@ static void Thermo_ProcessMeasurement(
             &concentration))
     {
         thermoDiagnostics.invalidResponseCount++;
-        printf("[THERMO] parse err model=%u gas=%s len=%u\r\n",
+        printf("[THERMO] parse err port=P%u model=%u gas=%s len=%u\r\n",
+               (unsigned int)(port + 1U),
                (unsigned int)model,
                expectedGas,
                (unsigned int)length);
@@ -1125,7 +1187,8 @@ static void Thermo_ProcessMeasurement(
         char valText[20];
         if (Thermo_FormatConcentration(concentration, valText, sizeof(valText)))
         {
-            printf("[THERMO] sample model=%u gas=%s val=%s\r\n",
+            printf("[THERMO] sample port=P%u model=%u gas=%s val=%s\r\n",
+                   (unsigned int)(port + 1U),
                    (unsigned int)model,
                    expectedGas,
                    valText);
@@ -1142,6 +1205,7 @@ static void Thermo_ProcessMeasurement(
         singleValue[0] = concentration;
 
         Thermo_AccumulateValidSet(
+            port,
             model,
             singleValue,
             currentTick
@@ -1151,7 +1215,7 @@ static void Thermo_ProcessMeasurement(
     }
 
     /* Equipos multigas (Thermo 42C) */
-    set = &thermoMeasurementSets[model];
+    set = &thermoMeasurementSets[port];
 
     if ((set->validMask != 0U) &&
         ((uint32_t)(currentTick - set->firstMeasurementTick) >=
@@ -1186,6 +1250,7 @@ static void Thermo_ProcessMeasurement(
         }
 
         Thermo_AccumulateValidSet(
+            port,
             model,
             set->values,
             currentTick
@@ -1202,11 +1267,13 @@ static void Thermo_ProcessMeasurement(
  * ========================================================= */
 
 static void Thermo43C_ProcessSO2(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_43C,
         0U,
         "so2",
@@ -1216,11 +1283,13 @@ static void Thermo43C_ProcessSO2(
 }
 
 static void Thermo42C_ProcessNO(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_42C,
         0U,
         "no",
@@ -1230,11 +1299,13 @@ static void Thermo42C_ProcessNO(
 }
 
 static void Thermo42C_ProcessNOX(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_42C,
         2U,
         "nox",
@@ -1244,11 +1315,13 @@ static void Thermo42C_ProcessNOX(
 }
 
 static void Thermo48C_ProcessCO(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_48C,
         0U,
         "co",
@@ -1258,11 +1331,13 @@ static void Thermo48C_ProcessCO(
 }
 
 static void Thermo48I_ProcessCO(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_48I,
         0U,
         "co",
@@ -1272,11 +1347,13 @@ static void Thermo48I_ProcessCO(
 }
 
 static void Thermo49C_ProcessO3(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_49C,
         0U,
         "o3",
@@ -1286,11 +1363,13 @@ static void Thermo49C_ProcessO3(
 }
 
 static void Thermo49I_ProcessO3(
+    uint8_t port,
     const uint8_t *data,
     uint16_t length
 )
 {
     Thermo_ProcessMeasurement(
+        port,
         THERMO_MODEL_49I,
         0U,
         "o3",
@@ -1511,18 +1590,19 @@ void ThermoDriver_Init(void)
 
     memset(thermoAccumulators, 0, sizeof(thermoAccumulators));
 
-    memset(thermoCsvQueue, 0, sizeof(thermoCsvQueue));
+    memset(thermoPortModel, 0, sizeof(thermoPortModel));
+
+    memset(thermoPortActive, 0, sizeof(thermoPortActive));
+
+    memset(thermoCsvBuffers, 0, sizeof(thermoCsvBuffers));
 
     memset(thermoHeaderReady, 0, sizeof(thermoHeaderReady));
 
     memset(&thermoDiagnostics, 0, sizeof(thermoDiagnostics));
 
-    thermoQueueHead = 0U;
-    thermoQueueTail = 0U;
-    thermoQueueCount = 0U;
-
     thermoStorageRetryPending = false;
     thermoStorageLastAttempt = 0U;
+    thermoStorageLastPresenceCheck = 0U;
     thermoStorageAlarmActive = false;
     thermoStorageRetryCount = 0U;
 }
@@ -1550,12 +1630,28 @@ void ThermoDriver_ResetStorageRetry(void)
 
 bool ThermoDriver_IsQueueEmpty(void)
 {
-    return (thermoQueueCount == 0U);
+    for (uint8_t i = 0U; i < THERMO_PORT_COUNT; i++)
+    {
+        if (thermoCsvBuffers[i].rows > 0U)
+        {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 bool ThermoDriver_IsQueueFull(void)
 {
-    return (thermoQueueCount >= THERMO_CSV_QUEUE_DEPTH);
+    for (uint8_t i = 0U; i < THERMO_PORT_COUNT; i++)
+    {
+        if (thermoCsvBuffers[i].rows >= THERMO_CSV_BUFFER_ROWS)
+        {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool ThermoDriver_HasStorageAlarm(void)
@@ -1565,36 +1661,68 @@ bool ThermoDriver_HasStorageAlarm(void)
 
 
 /* =========================================================
+ * Nombre de fichero: P<puerto>_<modelo>.csv (p. ej. P5_TH42C.csv)
+ * ========================================================= */
+
+static bool Thermo_BuildFilename(
+    uint8_t port,
+    ThermoModelId_t model,
+    char *destination,
+    size_t destinationSize
+)
+{
+    int written;
+
+    if ((port >= THERMO_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
+        (destination == NULL) ||
+        (destinationSize == 0U))
+    {
+        return false;
+    }
+
+    written = snprintf(
+        destination,
+        destinationSize,
+        "P%u_%s.csv",
+        (unsigned int)(port + 1U),
+        thermoModelInfo[model].tag
+    );
+
+    return ((written > 0) && ((size_t)written < destinationSize));
+}
+
+
+/* =========================================================
  * Crear/verificar cabecera CSV
  * ========================================================= */
 
-static bool Thermo_EnsureCsvHeader(ThermoModelId_t model)
+static bool Thermo_EnsureCsvHeader(uint8_t port, ThermoModelId_t model)
 {
     DWORD fileSize = 0U;
 
     Storage_Status_t status;
 
-    const char *filename;
+    char filename[24];
     const char *header;
 
-    if ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT)
+    if (!Thermo_BuildFilename(port, model, filename, sizeof(filename)))
     {
         return false;
     }
 
-    if (thermoHeaderReady[model])
+    if (thermoHeaderReady[port])
     {
         return true;
     }
 
-    filename = thermoModelInfo[model].filename;
     header = thermoModelInfo[model].csvHeader;
 
     status = Storage_FileSize(filename, &fileSize);
 
     if ((status == STORAGE_OK) && (fileSize > 0U))
     {
-        thermoHeaderReady[model] = true;
+        thermoHeaderReady[port] = true;
         return true;
     }
 
@@ -1610,7 +1738,7 @@ static bool Thermo_EnsureCsvHeader(ThermoModelId_t model)
         return false;
     }
 
-    thermoHeaderReady[model] = true;
+    thermoHeaderReady[port] = true;
 
     return true;
 }
@@ -1622,17 +1750,20 @@ static bool Thermo_EnsureCsvHeader(ThermoModelId_t model)
 
 static void Thermo_ExpireIncompleteSets(uint32_t currentTick)
 {
-    for (uint8_t i = 0U; i < (uint8_t)THERMO_MODEL_COUNT; i++)
+    for (uint8_t i = 0U; i < (uint8_t)THERMO_PORT_COUNT; i++)
     {
+        ThermoModelId_t model = thermoPortModel[i];
         ThermoMeasurementSet_t *set = &thermoMeasurementSets[i];
 
-        if (thermoModelInfo[i].gasCount <= 1U)
+        if (!thermoPortActive[i] ||
+            ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
+            (thermoModelInfo[model].gasCount <= 1U))
         {
             continue;
         }
 
         if ((set->validMask != 0U) &&
-            (set->validMask != thermoModelInfo[i].completeMask) &&
+            (set->validMask != thermoModelInfo[model].completeMask) &&
             ((uint32_t)(currentTick - set->firstMeasurementTick) >=
              THERMO_COLLECTION_WINDOW_MS))
         {
@@ -1644,22 +1775,203 @@ static void Thermo_ExpireIncompleteSets(uint32_t currentTick)
 
 
 /* =========================================================
- * Servicio público de escritura CSV
+ * Volcado en lote por puerto
  * ========================================================= */
 
-void ThermoDriver_StorageProcess(void)
+static bool Thermo_FlushPortBuffer(
+    uint8_t port,
+    uint32_t currentTick,
+    bool flushAll
+)
 {
-    ThermoCsvRecord_t *record;
+    ThermoCsvBuffer_t *buffer = &thermoCsvBuffers[port];
+    ThermoModelId_t model = buffer->model;
 
     Storage_Status_t status;
 
+    char filename[24];
+
+    uint16_t rows;
+    uint16_t bytes;
+
+    if ((port >= THERMO_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT))
+    {
+        return true;
+    }
+
+    if (buffer->rows == 0U)
+    {
+        return true;
+    }
+
+    /*
+     * En RUN solo se vuelca al llenarse el buffer del puerto. Al pausar
+     * (flushAll) se vuelca siempre. Si hay alarma de SD se reintenta aunque
+     * el buffer no esté lleno, para drenar en cuanto vuelva la tarjeta.
+     */
+    if (!flushAll &&
+        !thermoStorageAlarmActive &&
+        (buffer->rows < THERMO_CSV_BUFFER_ROWS))
+    {
+        return true;
+    }
+
+    if (!Thermo_BuildFilename(port, model, filename, sizeof(filename)))
+    {
+        thermoDiagnostics.formatErrorCount++;
+        return false;
+    }
+
+    /* 1. Presencia física de la SD antes de abrir el fichero */
+    if (!Storage_IsCardPresent())
+    {
+        thermoDiagnostics.storageErrorCount++;
+        thermoStorageAlarmActive = true;
+        thermoStorageLastAttempt = currentTick;
+        thermoStorageRetryPending = true;
+        thermoStorageRetryCount++;
+        ThermoDriver_InvalidateHeaders();
+        printf("[THERMO] SD not present (retry=%u)\r\n",
+               (unsigned int)thermoStorageRetryCount);
+        return false;
+    }
+
+    /* 2. Cabecera del CSV (se crea una sola vez por montaje y puerto) */
+    if (!Thermo_EnsureCsvHeader(port, model))
+    {
+        thermoDiagnostics.storageErrorCount++;
+        thermoStorageAlarmActive = true;
+        thermoStorageLastAttempt = currentTick;
+        thermoStorageRetryPending = true;
+        thermoStorageRetryCount++;
+        ThermoDriver_InvalidateHeaders();
+        (void)Storage_Remount();
+        printf("[THERMO] header err port=P%u (retry=%u)\r\n",
+               (unsigned int)(port + 1U),
+               (unsigned int)thermoStorageRetryCount);
+        return false;
+    }
+
+    /* 3. Una sola apertura/escritura/cierre para todo el lote del puerto */
+    status = Storage_AppendFile(filename, buffer->data, (UINT)buffer->length);
+
+    if (status != STORAGE_OK)
+    {
+        thermoDiagnostics.storageErrorCount++;
+        thermoStorageAlarmActive = true;
+        thermoStorageLastAttempt = currentTick;
+        thermoStorageRetryPending = true;
+        thermoStorageRetryCount++;
+        ThermoDriver_InvalidateHeaders();
+        (void)Storage_Remount();
+        printf("[THERMO] write err=%d port=P%u (retry=%u)\r\n",
+               (int)status,
+               (unsigned int)(port + 1U),
+               (unsigned int)thermoStorageRetryCount);
+        return false;
+    }
+
+    rows  = buffer->rows;
+    bytes = buffer->length;
+
+    buffer->rows   = 0U;
+    buffer->length = 0U;
+
+    thermoStorageRetryPending = false;
+    thermoStorageAlarmActive = false;
+    thermoStorageRetryCount = 0U;
+
+    thermoDiagnostics.recordsWritten += rows;
+    printf("[THERMO] written %s rows=%u bytes=%u total=%lu\r\n",
+           filename,
+           (unsigned int)rows,
+           (unsigned int)bytes,
+           (unsigned long)thermoDiagnostics.recordsWritten);
+
+    return true;
+}
+
+
+static bool Thermo_FlushBuffers(uint32_t currentTick, bool flushAll)
+{
+    for (uint8_t i = 0U; i < (uint8_t)THERMO_PORT_COUNT; i++)
+    {
+        if (thermoCsvBuffers[i].rows == 0U)
+        {
+            continue;
+        }
+
+        if (!Thermo_FlushPortBuffer(i, currentTick, flushAll))
+        {
+            /* Mismo fallo de SD para todos los puertos: no insistir ahora */
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+
+/* =========================================================
+ * Servicio público de escritura CSV
+ * ========================================================= */
+
+void ThermoDriver_StorageProcess(bool flushAll)
+{
     uint32_t currentTick = HAL_GetTick();
+    uint16_t totalRows = 0U;
+    bool anyFull = false;
 
     Thermo_ExpireIncompleteSets(currentTick);
 
     Thermo_FlushAverages(currentTick, false);
 
-    if (thermoQueueCount == 0U)
+    for (uint8_t i = 0U; i < (uint8_t)THERMO_PORT_COUNT; i++)
+    {
+        totalRows = (uint16_t)(totalRows + thermoCsvBuffers[i].rows);
+
+        if (thermoCsvBuffers[i].rows >= THERMO_CSV_BUFFER_ROWS)
+        {
+            anyFull = true;
+        }
+    }
+
+    if (totalRows == 0U)
+    {
+        return;
+    }
+
+    /*
+     * Watchdog de extracción en caliente: comprueba la tarjeta (CMD58) sin
+     * escribir nada, para no perder la detección inmediata al retirar la SD.
+     */
+    if (!flushAll && !thermoStorageAlarmActive &&
+        ((uint32_t)(currentTick - thermoStorageLastPresenceCheck) >=
+         THERMO_STORAGE_PRESENCE_MS))
+    {
+        thermoStorageLastPresenceCheck = currentTick;
+
+        if (!Storage_IsCardPresent())
+        {
+            thermoStorageAlarmActive = true;
+            thermoStorageRetryCount = THERMO_STORAGE_MAX_RETRIES;
+            thermoStorageLastAttempt = currentTick;
+            thermoStorageRetryPending = true;
+            ThermoDriver_InvalidateHeaders();
+            printf("[THERMO] SD removed (pending=%u)\r\n",
+                   (unsigned int)totalRows);
+        }
+    }
+
+    /*
+     * En RUN no se escribe cada fila: cada puerto acumula hasta llenar su
+     * buffer (THERMO_CSV_BUFFER_ROWS). Al pausar (flushAll=true) se vuelca
+     * todo lo pendiente de inmediato. Si ya hay alarma se sigue reintentando
+     * aunque ningún buffer esté lleno, para drenar en cuanto vuelva la SD.
+     */
+    if (!flushAll && !thermoStorageAlarmActive && !anyFull)
     {
         return;
     }
@@ -1691,77 +2003,7 @@ void ThermoDriver_StorageProcess(void)
         return;
     }
 
-    record = &thermoCsvQueue[thermoQueueHead];
-
-    /* 1. Verificar presencia física de la SD antes de intentar abrir/escribir */
-    if (!Storage_IsCardPresent())
-    {
-        thermoDiagnostics.storageErrorCount++;
-        thermoStorageAlarmActive = true;
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        thermoStorageRetryCount++;
-        ThermoDriver_InvalidateHeaders();
-        printf("[THERMO] SD not present (retry=%u)\r\n", (unsigned int)thermoStorageRetryCount);
-        return;
-    }
-
-    /* 2. Verificar/crear cabecera CSV */
-    if (!Thermo_EnsureCsvHeader(record->model))
-    {
-        thermoDiagnostics.storageErrorCount++;
-        thermoStorageAlarmActive = true;
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        thermoStorageRetryCount++;
-        ThermoDriver_InvalidateHeaders();
-        (void)Storage_Remount();
-        printf("[THERMO] header err model=%u (retry=%u)\r\n",
-               (unsigned int)record->model,
-               (unsigned int)thermoStorageRetryCount);
-        return;
-    }
-
-    /* 3. Escribir registro CSV */
-    status = Storage_AppendFile(
-        thermoModelInfo[record->model].filename,
-        record->line,
-        (UINT)record->length
-    );
-
-    if (status != STORAGE_OK)
-    {
-        thermoDiagnostics.storageErrorCount++;
-        thermoStorageAlarmActive = true;
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        thermoStorageRetryCount++;
-        ThermoDriver_InvalidateHeaders();
-        (void)Storage_Remount();
-        printf("[THERMO] write err=%d model=%u (retry=%u)\r\n",
-               (int)status,
-               (unsigned int)record->model,
-               (unsigned int)thermoStorageRetryCount);
-        return;
-    }
-
-    thermoQueueHead++;
-
-    if (thermoQueueHead >= THERMO_CSV_QUEUE_DEPTH)
-    {
-        thermoQueueHead = 0U;
-    }
-
-    thermoQueueCount--;
-
-    thermoStorageRetryPending = false;
-    thermoStorageAlarmActive = false;
-    thermoStorageRetryCount = 0U;
-
-    thermoDiagnostics.recordsWritten++;
-    printf("[THERMO] written %s total=%lu\r\n",
-           thermoModelInfo[record->model].filename,
-           (unsigned long)thermoDiagnostics.recordsWritten);
+    (void)Thermo_FlushBuffers(currentTick, flushAll);
 }
 
 
