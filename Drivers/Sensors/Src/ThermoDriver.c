@@ -30,7 +30,7 @@
      (THERMO_AVERAGING_PERIOD_MS / THERMO_COMMAND_PERIOD_MS) : 1U)
 
 /* 5U para pruebas rápidas; cambiar a 80U para respaldo en campo (16 min x 5 sensores) */
-#define THERMO_CSV_QUEUE_DEPTH               2U
+#define THERMO_CSV_QUEUE_DEPTH               80U
 #define THERMO_CSV_LINE_SIZE                 96U
 
 /*
@@ -42,6 +42,7 @@
 #define THERMO_COLLECTION_WINDOW_MS       THERMO_COMMAND_PERIOD_MS
 
 #define THERMO_STORAGE_RETRY_MS            1000U
+#define THERMO_STORAGE_RECOVERY_MS         5000U
 #define THERMO_STORAGE_MAX_RETRIES            3U
 
 #define THERMO_GAS_NO_BIT                  (1U << 0)
@@ -565,7 +566,7 @@ static bool Thermo_ParseResponse(
 
         /*
          * La línea debe contener exactamente el gas solicitado,
-         * un valor numérico y la unidad ppb.
+         * un valor numérico y la unidad ppb o ppm.
          */
         if ((token1Length == 0U) ||
             (token2Length == 0U) ||
@@ -583,11 +584,18 @@ static bool Thermo_ParseResponse(
             continue;
         }
 
-        if (!Thermo_TokenEquals(
-                data,
-                token3Start,
-                token3Length,
-                "ppb"))
+        bool isPpb = Thermo_TokenEquals(
+            data,
+            token3Start,
+            token3Length,
+            "ppb");
+        bool isPpm = !isPpb && Thermo_TokenEquals(
+            data,
+            token3Start,
+            token3Length,
+            "ppm");
+
+        if (!isPpb && !isPpm)
         {
             continue;
         }
@@ -598,6 +606,15 @@ static bool Thermo_ParseResponse(
                 token2Length,
                 concentration))
         {
+            if (isPpm)
+            {
+                if ((*concentration > (FLT_MAX / 1000.0f)) ||
+                    (*concentration < (-FLT_MAX / 1000.0f)))
+                {
+                    return false;
+                }
+                *concentration *= 1000.0f;
+            }
             return true;
         }
     }
@@ -630,33 +647,43 @@ static bool Thermo_IsSampleValid(
     }
 
     /*
-     * 2. Punto de extensión futuro: rangos físicos por modelo/canal.
-     * Descomentar y ajustar límites según especificaciones de calibración:
-     *
-     * switch (model)
-     * {
-     *     case THERMO_MODEL_43C: // SO2 (ppb)
-     *         if ((value < -10.0f) || (value > 10000.0f)) return false;
-     *         break;
-     *
-     *     case THERMO_MODEL_42C: // gasIndex: 0=NO, 1=NO2, 2=NOX (ppb)
-     *         if ((value < -10.0f) || (value > 10000.0f)) return false;
-     *         break;
-     *
-     *     case THERMO_MODEL_48C:
-     *     case THERMO_MODEL_48I: // CO (ppb)
-     *         if ((value < -500.0f) || (value > 100000.0f)) return false;
-     *         break;
-     *
-     *     case THERMO_MODEL_49C:
-     *     case THERMO_MODEL_49I: // O3 (ppb)
-     *         if ((value < -5.0f) || (value > 1000.0f)) return false;
-     *         break;
-     *
-     *     default:
-     *         break;
-     * }
+     * 2. Rangos físicos por modelo/canal (en ppb) con tolerancia de ruido de cero.
      */
+    switch (model)
+    {
+        case THERMO_MODEL_43C: /* SO2 (ppb) */
+            if ((value < -10.0f) || (value > 10000.0f))
+            {
+                return false;
+            }
+            break;
+
+        case THERMO_MODEL_42C: /* gasIndex: 0=NO, 1=NO2, 2=NOX (ppb) */
+            if ((value < -10.0f) || (value > 10000.0f))
+            {
+                return false;
+            }
+            break;
+
+        case THERMO_MODEL_48C:
+        case THERMO_MODEL_48I: /* CO (ppb; equiv. -0.5 a 100.0 ppm) */
+            if ((value < -500.0f) || (value > 100000.0f))
+            {
+                return false;
+            }
+            break;
+
+        case THERMO_MODEL_49C:
+        case THERMO_MODEL_49I: /* O3 (ppb) */
+            if ((value < -5.0f) || (value > 1000.0f))
+            {
+                return false;
+            }
+            break;
+
+        default:
+            break;
+    }
 
     return true;
 }
@@ -1035,6 +1062,11 @@ static bool Thermo_QueueCsvRow(
     thermoStorageRetryCount = 0U;
     thermoStorageRetryPending = false;
 
+    printf("[THERMO] queued model=%u q=%u line=%s",
+           (unsigned int)model,
+           (unsigned int)thermoQueueCount,
+           record->line);
+
     return true;
 }
 
@@ -1076,7 +1108,22 @@ static void Thermo_ProcessMeasurement(
             &concentration))
     {
         thermoDiagnostics.invalidResponseCount++;
+        printf("[THERMO] parse err model=%u gas=%s len=%u\r\n",
+               (unsigned int)model,
+               expectedGas,
+               (unsigned int)length);
         return;
+    }
+
+    {
+        char valText[20];
+        if (Thermo_FormatConcentration(concentration, valText, sizeof(valText)))
+        {
+            printf("[THERMO] sample model=%u gas=%s val=%s\r\n",
+                   (unsigned int)model,
+                   expectedGas,
+                   valText);
+        }
     }
 
     currentTick = HAL_GetTick();
@@ -1121,7 +1168,15 @@ static void Thermo_ProcessMeasurement(
         if (model == THERMO_MODEL_42C)
         {
             /* values[0] = NO, values[2] = NOX -> calculamos values[1] = NO2 */
-            set->values[1] = set->values[2] - set->values[0];
+            float no2 = set->values[2] - set->values[0];
+
+            /* Acotar ruido de cero si NOX es ligeramente menor que NO */
+            if ((no2 < 0.0f) && (no2 >= -10.0f))
+            {
+                no2 = 0.0f;
+            }
+
+            set->values[1] = no2;
         }
 
         Thermo_AccumulateValidSet(
@@ -1603,10 +1658,24 @@ void ThermoDriver_StorageProcess(void)
         return;
     }
 
-    /* Si ya agotó los 3 reintentos rápidos, esperar al siguiente ciclo de guardado */
+    /* Si agotó los 3 reintentos rápidos, sondear recuperación lenta cada 5 s */
     if (thermoStorageRetryCount >= THERMO_STORAGE_MAX_RETRIES)
     {
-        return;
+        if ((uint32_t)(currentTick - thermoStorageLastAttempt) <
+            THERMO_STORAGE_RECOVERY_MS)
+        {
+            return;
+        }
+
+        thermoStorageLastAttempt = currentTick;
+
+        if (!Storage_IsCardPresent())
+        {
+            return;
+        }
+
+        ThermoDriver_ResetStorageRetry();
+        ThermoDriver_InvalidateHeaders();
     }
 
     if (thermoStorageRetryPending &&
@@ -1627,6 +1696,7 @@ void ThermoDriver_StorageProcess(void)
         thermoStorageRetryPending = true;
         thermoStorageRetryCount++;
         ThermoDriver_InvalidateHeaders();
+        printf("[THERMO] SD not present (retry=%u)\r\n", (unsigned int)thermoStorageRetryCount);
         return;
     }
 
@@ -1640,6 +1710,9 @@ void ThermoDriver_StorageProcess(void)
         thermoStorageRetryCount++;
         ThermoDriver_InvalidateHeaders();
         (void)Storage_Remount();
+        printf("[THERMO] header err model=%u (retry=%u)\r\n",
+               (unsigned int)record->model,
+               (unsigned int)thermoStorageRetryCount);
         return;
     }
 
@@ -1659,6 +1732,10 @@ void ThermoDriver_StorageProcess(void)
         thermoStorageRetryCount++;
         ThermoDriver_InvalidateHeaders();
         (void)Storage_Remount();
+        printf("[THERMO] write err=%d model=%u (retry=%u)\r\n",
+               (int)status,
+               (unsigned int)record->model,
+               (unsigned int)thermoStorageRetryCount);
         return;
     }
 
@@ -1676,6 +1753,9 @@ void ThermoDriver_StorageProcess(void)
     thermoStorageRetryCount = 0U;
 
     thermoDiagnostics.recordsWritten++;
+    printf("[THERMO] written %s total=%lu\r\n",
+           thermoModelInfo[record->model].filename,
+           (unsigned long)thermoDiagnostics.recordsWritten);
 }
 
 

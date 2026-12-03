@@ -33,6 +33,10 @@ typedef enum
 
 SD_Status_t SD_Init(void);
 
+uint8_t SD_WaitReady(void);
+
+SD_Status_t SD_Sync(void);
+
 SD_Status_t SD_ReadOCR(uint32_t *ocr);
 
 SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer);

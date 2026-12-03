@@ -1,4 +1,5 @@
 #include "PortManager.h"
+#include <stdio.h>
 #include <string.h>
 
 /* =========================================================
@@ -588,6 +589,37 @@ void PortManager_OnResume(void)
 
 
 /* =========================================================
+ * Pausa limpia: aborta transacciones UART DMA/IT activas
+ * ========================================================= */
+
+void PortManager_OnPause(void)
+{
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        PortContainer_t *port = &ports[i];
+
+        if (port->state == PORT_OFF)
+        {
+            continue;
+        }
+
+        if ((port->state != PORT_IDLE) ||
+            port->txActive ||
+            port->rxDmaActive)
+        {
+            (void)PortManager_AbortTransaction(port);
+            PortManager_ReleaseCommand(port);
+        }
+
+        port->processPending = false;
+        port->readyRxBuffer  = NULL;
+        port->readyLength    = 0U;
+        port->readyCallback  = NULL;
+    }
+}
+
+
+/* =========================================================
  * Buscar puerto mediante UART
  * ========================================================= */
 
@@ -1142,6 +1174,13 @@ static void PortManager_ProcessPort(
 
             /* Liberar UART inmediatamente antes de ejecutar el parser */
 
+            if (port == &ports[PORT_5])
+            {
+                printf("[PORT5] RX cmd=%u len=%u\r\n",
+                       (unsigned int)port->currentCommand,
+                       (unsigned int)port->receivedLength);
+            }
+
             PortManager_ReleaseCommand(port);
 
             break;
@@ -1158,6 +1197,12 @@ static void PortManager_ProcessPort(
                 break;
             }
 
+            if (port == &ports[PORT_5])
+            {
+                printf("[PORT5] TIMEOUT cmd=%u\r\n",
+                       (unsigned int)port->currentCommand);
+            }
+
             PortManager_ReleaseCommand(port);
 
             break;
@@ -1172,6 +1217,13 @@ static void PortManager_ProcessPort(
             if (!PortManager_AbortTransaction(port))
             {
                 break;
+            }
+
+            if (port == &ports[PORT_5])
+            {
+                printf("[PORT5] ERROR cmd=%u err=0x%08lX\r\n",
+                       (unsigned int)port->currentCommand,
+                       (unsigned long)port->uartErrorCode);
             }
 
             PortManager_ReleaseCommand(port);

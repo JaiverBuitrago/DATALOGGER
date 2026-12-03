@@ -56,6 +56,15 @@ DSTATUS disk_initialize(BYTE pdrv)
 }
 
 
+void disk_deinitialize(BYTE pdrv)
+{
+    if (pdrv == DEV_MMC)
+    {
+        Stat = STA_NOINIT;
+    }
+}
+
+
 /*-----------------------------------------------------------------------*/
 /* Read Sector(s)                                                        */
 /*-----------------------------------------------------------------------*/
@@ -148,7 +157,7 @@ DRESULT disk_ioctl(
             switch (cmd)
             {
                 case CTRL_SYNC:
-                    return RES_OK;
+                    return (SD_Sync() == SD_OK) ? RES_OK : RES_ERROR;
 
                 case GET_SECTOR_SIZE:
                     *(WORD *)buff = 512;

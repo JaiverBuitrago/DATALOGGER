@@ -1,0 +1,8 @@
+# Python
+__pycache__/
+*.pyc
+
+# Logs de pruebas HIL y del simulador Thermo
+hil_*.log
+ZProbe/thermo_sim.log
+ZProbe/thermo_sim.log.err

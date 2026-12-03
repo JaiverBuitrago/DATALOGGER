@@ -5,7 +5,9 @@
 extern SPI_HandleTypeDef hspi1;
 extern volatile uint8_t sd_dma_done;
 
-#define SD_TIMEOUT     1000U
+#define SD_TIMEOUT            1000U
+#define SD_WAIT_READY_TIMEOUT  250U
+#define SD_SPI_BYTE_TIMEOUT    100U
 
 // --- Ajuste al nuevo pin CS (PD14) ---
 #define SD_CS_LOW() \
@@ -15,7 +17,6 @@ extern volatile uint8_t sd_dma_done;
     HAL_GPIO_WritePin(SPI1_CS_GPIO_Port, SPI1_CS_Pin, GPIO_PIN_SET)
 
 static uint8_t SPI_TxRx(uint8_t tx);
-static uint8_t SD_WaitReady(void);
 static uint8_t SD_SendCommand(uint8_t cmd, uint32_t arg, uint8_t crc);
 static SD_Status_t SD_WaitToken(uint8_t token);
 static SD_Status_t SD_WaitDMA(void);
@@ -40,25 +41,58 @@ static void SD_SetHighSpeed(void)
 static uint8_t SPI_TxRx(uint8_t tx)
 {
     uint8_t rx = 0xFF;
-    HAL_SPI_TransmitReceive(&hspi1, &tx, &rx, 1, HAL_MAX_DELAY);
+    if (HAL_SPI_TransmitReceive(&hspi1, &tx, &rx, 1, SD_SPI_BYTE_TIMEOUT) != HAL_OK)
+    {
+        return 0xFF;
+    }
     return rx;
 }
 
-static uint8_t SD_WaitReady(void)
+uint8_t SD_WaitReady(void)
 {
     uint32_t tick = HAL_GetTick();
-    while ((HAL_GetTick() - tick) < SD_TIMEOUT)
+    uint32_t zeroStreak = 0U;
+
+    while ((HAL_GetTick() - tick) < SD_WAIT_READY_TIMEOUT)
     {
-        if (SPI_TxRx(0xFF) == 0xFF)
-            return 1;
+        uint8_t rx = SPI_TxRx(0xFF);
+        if (rx == 0xFFU)
+        {
+            return 1U;
+        }
+        if (rx == 0x00U)
+        {
+            zeroStreak++;
+            /* Si MISO está pegado en 0x00 tras >250 ms o demasiadas lecturas seguidas */
+            if (zeroStreak >= 50000U)
+            {
+                return 0U;
+            }
+        }
+        else
+        {
+            zeroStreak = 0U;
+        }
     }
-    return 0;
+    return 0U;
+}
+
+SD_Status_t SD_Sync(void)
+{
+    uint8_t ready;
+
+    SD_CS_LOW();
+    ready = SD_WaitReady();
+    SD_CS_HIGH();
+    SPI_TxRx(0xFF);
+
+    return ready ? SD_OK : SD_BUSY_TIMEOUT;
 }
 
 static uint8_t SD_SendCommand(uint8_t cmd, uint32_t arg, uint8_t crc)
 {
     uint8_t response;
-    if (!SD_WaitReady())
+    if ((cmd != 0U) && !SD_WaitReady())
         return 0xFF;
 
     SPI_TxRx(0xFF);
@@ -100,6 +134,7 @@ static SD_Status_t SD_WaitDMA(void)
     {
         if ((HAL_GetTick() - tick) > SD_TIMEOUT)
         {
+            (void)HAL_SPI_Abort(&hspi1);
             return SD_DMA_TIMEOUT;
         }
     }

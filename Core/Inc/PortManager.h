@@ -56,6 +56,8 @@ bool PortManager_RegisterPort(
  */
 void PortManager_OnResume(void);
 
+void PortManager_OnPause(void);
+
 void PortManager_Process(void);
 
 #endif

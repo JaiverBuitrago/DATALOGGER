@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 #include "PortManager.h"
 #include "LoopbackTestDriver.h"
@@ -40,6 +41,7 @@
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 #define BUTTON_DEBOUNCE_MS    200U
+#define HIL_AUTO_START        1
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -72,7 +74,11 @@ DMA_HandleTypeDef handle_GPDMA1_Channel2;
 volatile uint8_t sd_dma_done = 0;
 static bool sdReady = false;
 /* Estado de control de adquisición por botón */
+#if HIL_AUTO_START
+static volatile bool acquisitionActive = true;
+#else
 static volatile bool acquisitionActive = false;
+#endif
 static volatile uint32_t lastButtonPressTick = 0U;
 
 typedef struct
@@ -198,6 +204,17 @@ int main(void)
   MX_SPI1_Init();
   MX_I2C1_Init();
 
+  /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
+  BspCOMInit.BaudRate   = 115200;
+  BspCOMInit.WordLength = COM_WORDLENGTH_8B;
+  BspCOMInit.StopBits   = COM_STOPBITS_1;
+  BspCOMInit.Parity     = COM_PARITY_NONE;
+  BspCOMInit.HwFlowCtl  = COM_HWCONTROL_NONE;
+  if (BSP_COM_Init(COM1, &BspCOMInit) != BSP_ERROR_NONE)
+  {
+    Error_Handler();
+  }
+
   /* USER CODE BEGIN 2 */
 
   /* Initialize leds */
@@ -273,20 +290,9 @@ int main(void)
   /* USER CODE END 2 */
 
 
-
-  /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
-  BspCOMInit.BaudRate   = 115200;
-  BspCOMInit.WordLength = COM_WORDLENGTH_8B;
-  BspCOMInit.StopBits   = COM_STOPBITS_1;
-  BspCOMInit.Parity     = COM_PARITY_NONE;
-  BspCOMInit.HwFlowCtl  = COM_HWCONTROL_NONE;
-  if (BSP_COM_Init(COM1, &BspCOMInit) != BSP_ERROR_NONE)
-  {
-    Error_Handler();
-  }
-
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  printf("[BOOT] SD=%d RTC_Valid=%d\r\n", sdReady ? 1 : 0, RTC_Service_IsTimeValid() ? 1 : 0);
   bool lastAcquisitionState = acquisitionActive;
   UpdateSystemStatusLeds(lastAcquisitionState, sdReady);
   static bool sdSafeToRemove = false;
@@ -312,6 +318,7 @@ int main(void)
                     sdReady = false;
                     acquisitionActive = false;
                     currentAcquisitionState = false;
+                    printf("[STATE] PAUSE -> RUN failed (remount=%d)\r\n", (int)remountStatus);
                 }
                 else if (remountStatus == STORAGE_OK)
                 {
@@ -320,18 +327,22 @@ int main(void)
                     ThermoDriver_InvalidateHeaders();
                     ThermoDriver_ResetStorageRetry();
                     PortManager_OnResume();
+                    printf("[STATE] PAUSE -> RUN (remount OK)\r\n");
                 }
             }
             else
             {
                 ThermoDriver_ResetStorageRetry();
                 PortManager_OnResume();
+                printf("[STATE] PAUSE -> RUN\r\n");
             }
         }
         else
         {
-            /* Transición ACTIVO -> PAUSA: guardar promedio parcial */
+            /* Transición ACTIVO -> PAUSA: abortar UART activas y guardar promedio parcial */
+            PortManager_OnPause();
             ThermoDriver_ForceFlush();
+            printf("[STATE] RUN -> PAUSE\r\n");
         }
 
         lastAcquisitionState = currentAcquisitionState;
@@ -349,6 +360,7 @@ int main(void)
     if (acquisitionActive && ThermoDriver_IsQueueFull())
     {
         acquisitionActive = false;
+        printf("[SD] Auto-pause (queue full)\r\n");
     }
 
     /* Desmontar limpiamente cuando entra en pausa y se vacía la cola */
@@ -356,6 +368,7 @@ int main(void)
     {
         Storage_DeInit();
         sdSafeToRemove = true;
+        printf("[SD] Safe to remove (unmounted)\r\n");
     }
 
     if (!sdReady || ThermoDriver_HasStorageAlarm())

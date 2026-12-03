@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "diskio.h"
 #include "sd_spi.h"
 #include "rtc_service.h"
 #include "stm32h5xx_hal.h"
@@ -132,12 +133,14 @@ Storage_Status_t Storage_Init(void)
 void Storage_DeInit(void)
 {
     (void)f_mount(NULL, "", 0);
+    disk_deinitialize(0U);
 }
 
 Storage_Status_t Storage_Remount(void)
 {
     /* Desmontar primero cualquier instancia previa en FatFs */
     (void)f_mount(NULL, "", 0);
+    disk_deinitialize(0U);
 
     if (SD_Init() != SD_OK)
     {
