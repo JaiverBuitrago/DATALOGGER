@@ -75,7 +75,7 @@ volatile uint8_t sd_dma_done = 0;
 static bool sdReady = false;
 /* Estado de control de adquisición por botón */
 #if HIL_AUTO_START
-static volatile bool acquisitionActive = true;
+static volatile bool acquisitionActive = false;
 #else
 static volatile bool acquisitionActive = false;
 #endif
