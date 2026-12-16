@@ -116,6 +116,15 @@ typedef struct
      * principal (nunca desde ISR). Si es NULL, no se notifica. */
     void (*OnCommandError)(uint8_t port, uint16_t commandIndex, uint8_t errorType);
 
+    /* Hook opcional: permite generar/personalizar la trama TX por puerto
+     * (p. ej. ID de nodo configurable en bus multi-drop RS-485).
+     * Si es NULL o retorna NULL, se usa command->txData y command->txLength. */
+    const uint8_t *(*GetTxData)(
+        uint8_t port,
+        const SensorCommand_t *command,
+        uint16_t *outLength
+    );
+
 } SensorDriver_t;
 
 

@@ -1,0 +1,1908 @@
+#include "APIDriver.h"
+
+#include "data_security.h"
+#include "storage.h"
+#include "stm32h5xx_hal.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <float.h>
+#include <limits.h>
+
+/* =========================================================
+ * Configuracion general
+ * ========================================================= */
+
+#define API_COMMAND_PERIOD_MS              5000U
+#define API_COMMAND_TIMEOUT_MS              800U
+
+/*
+ * El analizador puede intercalar una linea de warning (W ...) antes de la
+ * respuesta T. Con IDLE se captura la rafaga completa y el parser busca la
+ * linea que contiene el gas, por eso el buffer cubre dos lineas.
+ */
+#define API_MAX_RESPONSE_SIZE                192U
+
+/* Periodo de promediado en RAM antes de escribir a Storage (60 s). */
+#define API_AVERAGING_PERIOD_MS            60000U
+
+/* Cantidad esperada de ciclos completos dentro de una ventana de promediado. */
+#define API_EXPECTED_SAMPLES_PER_WINDOW \
+    ((API_AVERAGING_PERIOD_MS >= API_COMMAND_PERIOD_MS) ? \
+     (API_AVERAGING_PERIOD_MS / API_COMMAND_PERIOD_MS) : 1U)
+
+/*
+ * Un fichero por puerto y modelo (p. ej. P1_API400A.csv). El driver solo
+ * formatea la fila y la entrega a DataSecurity_EnqueueCsv(), que centraliza
+ * la cola RAM, el batching, la SD, los reintentos y las cabeceras.
+ */
+#define API_PORT_COUNT                       8U
+#define API_CSV_LINE_SIZE                    96U
+
+/*
+ * Las mediciones de un analizador multigas deben pertenecer
+ * al mismo ciclo de adquisicion.
+ */
+#define API_COLLECTION_WINDOW_MS            API_COMMAND_PERIOD_MS
+
+/* Configuracion UART de los analizadores API: 19200 8N1. */
+#define API_DEFAULT_BAUDRATE               19200U
+
+/* Tokens maximos por linea de respuesta. */
+#define API_MAX_TOKENS                         8U
+
+
+/* =========================================================
+ * Identificacion interna de modelos
+ * ========================================================= */
+
+typedef enum
+{
+    API_MODEL_400A = 0,
+    API_MODEL_400E,
+    API_MODEL_100A,
+    API_MODEL_201A,
+    API_MODEL_300EU,
+    API_MODEL_300E,
+    API_MODEL_200E,
+    API_MODEL_200EU,
+    API_MODEL_101A,
+    API_MODEL_COUNT
+} ApiModelId_t;
+
+
+typedef struct
+{
+    const char *tag;             /* Nombre corto: API400A -> P1_API400A.csv */
+    const char *csvHeader;
+    const char *gasNames[3];     /* Canal 0..2; NULL si no se usa */
+    const char *responseAlias;   /* Nombre alternativo admitido (p. ej. H2S/TRS) */
+    uint16_t    deviceId;        /* ID que se envia en "T <id> <gas>" */
+    uint8_t     gasCount;
+    uint8_t     completeMask;
+    float       minValue;        /* Rango fisico en ppb */
+    float       maxValue;
+} ApiModelInfo_t;
+
+
+/* Tabla de informacion de modelo: 400A, 400E, 100A, 201A, 300EU, 300E, 200E, 200EU, 101A */
+static const ApiModelInfo_t apiModelInfo[API_MODEL_COUNT] =
+{
+    [API_MODEL_400A] =
+    {
+        .tag = "API400A",
+        .csvHeader = "timestamp,O3,unit,valid_pct\r\n",
+        .gasNames = { "O3", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 400U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -5.0f,
+        .maxValue = 1000.0f
+    },
+
+    [API_MODEL_400E] =
+    {
+        .tag = "API400E",
+        .csvHeader = "timestamp,O3,unit,valid_pct\r\n",
+        .gasNames = { "O3", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 400U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -5.0f,
+        .maxValue = 1000.0f
+    },
+
+    [API_MODEL_100A] =
+    {
+        .tag = "API100A",
+        .csvHeader = "timestamp,SO2,unit,valid_pct\r\n",
+        .gasNames = { "SO2", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 100U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -10.0f,
+        .maxValue = 10000.0f
+    },
+
+    [API_MODEL_201A] =
+    {
+        .tag = "API201A",
+        .csvHeader = "timestamp,NH3,unit,valid_pct\r\n",
+        .gasNames = { "NH3", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 201U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -10.0f,
+        .maxValue = 10000.0f
+    },
+
+    [API_MODEL_300EU] =
+    {
+        .tag = "API300EU",
+        .csvHeader = "timestamp,CO,unit,valid_pct\r\n",
+        .gasNames = { "CO", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 300U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -500.0f,
+        .maxValue = 100000.0f
+    },
+
+    [API_MODEL_300E] =
+    {
+        .tag = "API300E",
+        .csvHeader = "timestamp,CO,unit,valid_pct\r\n",
+        .gasNames = { "CO", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 300U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -500.0f,
+        .maxValue = 100000.0f
+    },
+
+    [API_MODEL_200E] =
+    {
+        .tag = "API200E",
+        .csvHeader = "timestamp,NO2,unit,valid_pct\r\n",
+        .gasNames = { "NO2", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 200U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -10.0f,
+        .maxValue = 10000.0f
+    },
+
+    [API_MODEL_200EU] =
+    {
+        .tag = "API200EU",
+        .csvHeader = "timestamp,NO2,unit,valid_pct\r\n",
+        .gasNames = { "NO2", NULL, NULL },
+        .responseAlias = NULL,
+        .deviceId = 200U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -10.0f,
+        .maxValue = 10000.0f
+    },
+
+    /* El T101 puede reportar el test como H2S o H2S/TRS segun firmware. */
+    [API_MODEL_101A] =
+    {
+        .tag = "API101A",
+        .csvHeader = "timestamp,H2S,unit,valid_pct\r\n",
+        .gasNames = { "H2S", NULL, NULL },
+        .responseAlias = "H2S/TRS",
+        .deviceId = 101U,
+        .gasCount = 1U,
+        .completeMask = 0x01U,
+        .minValue = -10.0f,
+        .maxValue = 10000.0f
+    }
+};
+
+
+/* =========================================================
+ * Estado de adquisicion multigas (ciclo instantaneo)
+ * ========================================================= */
+
+typedef struct
+{
+    float values[3];
+    uint8_t validMask;
+    uint32_t firstMeasurementTick;
+} ApiMeasurementSet_t;
+
+static ApiMeasurementSet_t apiMeasurementSets[API_PORT_COUNT];
+
+
+/* =========================================================
+ * Acumuladores en RAM para promediado temporal (uno por puerto)
+ * ========================================================= */
+
+typedef struct
+{
+    double   sum[3];
+    uint32_t validSampleCount;
+    uint32_t windowStartTick;
+} ApiAccumulator_t;
+
+static ApiAccumulator_t apiAccumulators[API_PORT_COUNT];
+
+static ApiModelId_t apiPortModel[API_PORT_COUNT];
+static bool apiPortActive[API_PORT_COUNT];
+
+#define API_TX_BUFFER_SIZE  24U
+
+static bool     apiPortCustomIdSet[API_PORT_COUNT];
+static uint16_t apiPortDeviceId[API_PORT_COUNT];
+static uint8_t  apiPortTxBuffer[API_PORT_COUNT][API_TX_BUFFER_SIZE];
+
+
+/* =========================================================
+ * Diagnostico del driver
+ * ========================================================= */
+
+static APIDriver_Diagnostics_t apiDiagnostics;
+
+
+/* =========================================================
+ * Prototipos internos
+ * ========================================================= */
+
+static bool Api_ParseConcentration(
+    const uint8_t *data,
+    uint16_t length,
+    const char *expectedGas,
+    const char *expectedAlias,
+    uint16_t expectedId,
+    float *concentration,
+    bool *valueUnknown
+);
+
+static bool Api_IsSampleValid(
+    ApiModelId_t model,
+    uint8_t gasIndex,
+    float value
+);
+
+static void Api_AccumulateValidSet(
+    uint8_t port,
+    ApiModelId_t model,
+    const float *values,
+    uint32_t currentTick
+);
+
+static void Api_FlushAverages(uint32_t currentTick, bool force);
+
+static void Api_ExpireIncompleteSets(uint32_t currentTick);
+
+static void Api_ProcessMeasurement(
+    uint8_t port,
+    ApiModelId_t model,
+    uint8_t gasIndex,
+    const uint8_t *data,
+    uint16_t length
+);
+
+static bool Api_QueueCsvRow(
+    uint8_t port,
+    ApiModelId_t model,
+    const float *values,
+    float validRatio
+);
+
+static bool Api_BuildFilename(
+    uint8_t port,
+    ApiModelId_t model,
+    char *destination,
+    size_t destinationSize
+);
+
+static bool Api_FormatConcentration(
+    float value,
+    char *destination,
+    size_t destinationSize
+);
+
+static bool Api_FormatRatio(
+    float ratio,
+    char *destination,
+    size_t destinationSize
+);
+
+static bool Api_GetCsvTimestamp(
+    char *destination,
+    size_t destinationSize
+
+
+);
+
+/* =========================================================
+ * Utilidades del parser
+ * ========================================================= */
+
+typedef struct
+{
+    uint16_t start;
+    uint16_t length;
+} ApiToken_t;
+
+
+/* ---------- Utilidades de tokenizacion ---------- */
+
+static bool Api_IsWhitespace(uint8_t character)
+{
+    return ((character == (uint8_t)' ') ||
+            (character == (uint8_t)'\t'));
+}
+
+
+static bool Api_TokenEquals(
+    const uint8_t *data,
+    uint16_t tokenStart,
+    uint16_t tokenLength,
+    const char *expected
+)
+{
+    uint16_t i = 0U;
+
+    if ((data == NULL) || (expected == NULL))
+    {
+        return false;
+    }
+
+    while ((i < tokenLength) && (expected[i] != '\0'))
+    {
+        uint8_t received = data[tokenStart + i];
+        uint8_t reference = (uint8_t)expected[i];
+
+        if ((received >= (uint8_t)'A') && (received <= (uint8_t)'Z'))
+        {
+            received = (uint8_t)(received + ('a' - 'A'));
+        }
+
+        if ((reference >= (uint8_t)'A') && (reference <= (uint8_t)'Z'))
+        {
+            reference = (uint8_t)(reference + ('a' - 'A'));
+        }
+
+        if (received != reference)
+        {
+            return false;
+        }
+
+        i++;
+    }
+
+    return ((i == tokenLength) && (expected[i] == '\0'));
+}
+
+
+static uint8_t Api_Tokenize(
+    const uint8_t *data,
+    uint16_t lineStart,
+    uint16_t lineEnd,
+    ApiToken_t *tokens,
+    uint8_t maxTokens
+)
+{
+    uint8_t count = 0U;
+    uint16_t position = lineStart;
+
+    while ((position < lineEnd) && (count < maxTokens))
+    {
+        while ((position < lineEnd) && Api_IsWhitespace(data[position]))
+        {
+            position++;
+        }
+
+        if (position >= lineEnd)
+        {
+            break;
+        }
+
+        tokens[count].start = position;
+
+        while ((position < lineEnd) && !Api_IsWhitespace(data[position]))
+        {
+            position++;
+        }
+
+        tokens[count].length = (uint16_t)(position - tokens[count].start);
+
+        count++;
+    }
+
+    return count;
+}
+
+
+static bool Api_TokenSplitAssignment(
+    const uint8_t *data,
+    const ApiToken_t *token,
+    uint16_t *nameLength,
+    uint16_t *valueStart,
+    uint16_t *valueLength
+)
+{
+    if ((data == NULL) ||
+        (token == NULL) ||
+        (nameLength == NULL) ||
+        (valueStart == NULL) ||
+        (valueLength == NULL))
+    {
+        return false;
+    }
+
+    for (uint16_t i = 0U; i < token->length; i++)
+    {
+        if (data[token->start + i] == (uint8_t)'=')
+        {
+            *nameLength = i;
+            *valueStart = (uint16_t)(token->start + i + 1U);
+            *valueLength = (uint16_t)(token->length - i - 1U);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+static bool Api_TokenToUnsigned(
+    const uint8_t *data,
+    const ApiToken_t *token,
+    uint16_t *value
+)
+{
+    uint32_t result = 0U;
+
+    if ((data == NULL) ||
+        (token == NULL) ||
+        (value == NULL) ||
+        (token->length == 0U) ||
+        (token->length > 5U))
+    {
+        return false;
+    }
+
+    for (uint16_t i = 0U; i < token->length; i++)
+    {
+        uint8_t digit = data[token->start + i];
+
+        if ((digit < (uint8_t)'0') || (digit > (uint8_t)'9'))
+        {
+            return false;
+        }
+
+        result = (result * 10U) + (uint32_t)(digit - (uint8_t)'0');
+    }
+
+    if (result > (uint32_t)UINT16_MAX)
+    {
+        return false;
+    }
+
+    *value = (uint16_t)result;
+
+    return true;
+}
+
+
+static bool Api_IsNumericToken(
+    const uint8_t *data,
+    uint16_t start,
+    uint16_t length
+)
+{
+    uint16_t i = 0U;
+    bool hasDigits = false;
+    bool hasExponentDigits = false;
+
+    if ((data == NULL) || (length == 0U))
+    {
+        return false;
+    }
+
+    if ((data[start] == (uint8_t)'+') ||
+        (data[start] == (uint8_t)'-'))
+    {
+        i++;
+    }
+
+    while ((i < length) &&
+           (data[start + i] >= (uint8_t)'0') &&
+           (data[start + i] <= (uint8_t)'9'))
+    {
+        hasDigits = true;
+        i++;
+    }
+
+    if ((i < length) && (data[start + i] == (uint8_t)'.'))
+    {
+        i++;
+
+        while ((i < length) &&
+               (data[start + i] >= (uint8_t)'0') &&
+               (data[start + i] <= (uint8_t)'9'))
+        {
+            hasDigits = true;
+            i++;
+        }
+    }
+
+    if (!hasDigits)
+    {
+        return false;
+    }
+
+    if ((i < length) &&
+        ((data[start + i] == (uint8_t)'e') ||
+         (data[start + i] == (uint8_t)'E')))
+    {
+        i++;
+
+        if ((i < length) &&
+            ((data[start + i] == (uint8_t)'+') ||
+             (data[start + i] == (uint8_t)'-')))
+        {
+            i++;
+        }
+
+        while ((i < length) &&
+               (data[start + i] >= (uint8_t)'0') &&
+               (data[start + i] <= (uint8_t)'9'))
+        {
+            hasExponentDigits = true;
+            i++;
+        }
+
+        if (!hasExponentDigits)
+        {
+            return false;
+        }
+    }
+
+    return (i == length);
+}
+
+
+static bool Api_ParseNumericToken(
+    const uint8_t *data,
+    uint16_t start,
+    uint16_t length,
+    float *value
+)
+{
+    char numericText[24];
+    char *endPointer;
+    float parsedValue;
+
+    if ((data == NULL) ||
+        (value == NULL) ||
+        (length == 0U) ||
+        (length >= sizeof(numericText)))
+    {
+        return false;
+    }
+
+    if (!Api_IsNumericToken(data, start, length))
+    {
+        return false;
+    }
+
+    for (uint16_t i = 0U; i < length; i++)
+    {
+        numericText[i] = (char)data[start + i];
+    }
+
+    numericText[length] = '\0';
+
+    parsedValue = strtof(numericText, &endPointer);
+
+    if ((endPointer == numericText) || (*endPointer != '\0'))
+    {
+        return false;
+    }
+
+    if ((parsedValue != parsedValue) ||
+        (parsedValue > FLT_MAX) ||
+        (parsedValue < -FLT_MAX))
+    {
+        return false;
+    }
+
+    *value = parsedValue;
+
+    return true;
+}
+
+
+/* =========================================================
+ * Parser de respuestas API
+ *
+ * Formato esperado (una o varias lineas):
+ *   T  DDD:HH:MM  IIIII  GAS=valor unidad\r\n
+ *
+ * Se ignoran lineas W (warnings) y cualquier respuesta cuyo ID no
+ * coincida con el descriptor. XXXX se considera respuesta valida
+ * pero medida no disponible.
+ * ========================================================= */
+
+static bool Api_ParseConcentration(
+    const uint8_t *data,
+    uint16_t length,
+    const char *expectedGas,
+    const char *expectedAlias,
+    uint16_t expectedId,
+    float *concentration,
+    bool *valueUnknown
+)
+{
+    uint16_t position = 0U;
+
+    if ((data == NULL) ||
+        (length == 0U) ||
+        (expectedGas == NULL) ||
+        (concentration == NULL) ||
+        (valueUnknown == NULL))
+    {
+        return false;
+    }
+
+    *valueUnknown = false;
+
+    while (position < length)
+    {
+        uint16_t lineStart;
+        uint16_t lineEnd;
+
+        ApiToken_t tokens[API_MAX_TOKENS];
+        uint8_t tokenCount;
+        uint8_t assignmentIndex = 0xFFU;
+
+        uint16_t nameLength = 0U;
+        uint16_t valueStart = 0U;
+        uint16_t valueLength = 0U;
+
+        /* Saltar separadores de linea CR y LF. */
+        while ((position < length) &&
+               ((data[position] == (uint8_t)'\r') ||
+                (data[position] == (uint8_t)'\n')))
+        {
+            position++;
+        }
+
+        if (position >= length)
+        {
+            break;
+        }
+
+        lineStart = position;
+
+        while ((position < length) &&
+               (data[position] != (uint8_t)'\r') &&
+               (data[position] != (uint8_t)'\n'))
+        {
+            position++;
+        }
+
+        lineEnd = position;
+
+        tokenCount = Api_Tokenize(
+            data,
+            lineStart,
+            lineEnd,
+            tokens,
+            (uint8_t)API_MAX_TOKENS
+        );
+
+        if (tokenCount < 2U)
+        {
+            continue;
+        }
+
+        /* Solo lineas de test (T ...); W y D se ignoran. */
+        if (!Api_TokenEquals(
+                data,
+                tokens[0].start,
+                tokens[0].length,
+                "t"))
+        {
+            continue;
+        }
+
+        for (uint8_t i = 1U; i < tokenCount; i++)
+        {
+            if (Api_TokenSplitAssignment(
+                    data,
+                    &tokens[i],
+                    &nameLength,
+                    &valueStart,
+                    &valueLength))
+            {
+                assignmentIndex = i;
+                break;
+            }
+        }
+
+        if (assignmentIndex == 0xFFU)
+        {
+            continue;
+        }
+
+        /* Verificar nombre del gas (o alias admitido). */
+        if (!Api_TokenEquals(
+                data,
+                tokens[assignmentIndex].start,
+                nameLength,
+                expectedGas))
+        {
+            if ((expectedAlias == NULL) ||
+                !Api_TokenEquals(
+                    data,
+                    tokens[assignmentIndex].start,
+                    nameLength,
+                    expectedAlias))
+            {
+                continue;
+            }
+        }
+
+        /*
+         * En la trama estandar el ID ocupa el tercer token y es
+         * puramente numerico. Si no lo es (trama sin hora o sin ID),
+         * no se aplica la comprobacion.
+         */
+        if (assignmentIndex >= 3U)
+        {
+            uint16_t receivedId = 0U;
+
+            if (Api_TokenToUnsigned(data, &tokens[2], &receivedId) &&
+                (receivedId != expectedId))
+            {
+                continue;
+            }
+        }
+
+        if (valueLength == 0U)
+        {
+            continue;
+        }
+
+        /* XXXX: medida no disponible, no es un error de trama. */
+        if (Api_TokenEquals(data, valueStart, valueLength, "xxxx"))
+        {
+            *valueUnknown = true;
+            return true;
+        }
+
+        /* La unidad debe seguir al valor. */
+        if ((uint8_t)(assignmentIndex + 1U) >= tokenCount)
+        {
+            continue;
+        }
+
+        bool isPpb = Api_TokenEquals(
+            data,
+            tokens[assignmentIndex + 1U].start,
+            tokens[assignmentIndex + 1U].length,
+            "ppb"
+        );
+        bool isPpm = !isPpb && Api_TokenEquals(
+            data,
+            tokens[assignmentIndex + 1U].start,
+            tokens[assignmentIndex + 1U].length,
+            "ppm"
+        );
+
+        if (!isPpb && !isPpm)
+        {
+            continue;
+        }
+
+        if (Api_ParseNumericToken(
+                data,
+                valueStart,
+                valueLength,
+                concentration))
+        {
+            if (isPpm)
+            {
+                if ((*concentration > (FLT_MAX / 1000.0f)) ||
+                    (*concentration < (-FLT_MAX / 1000.0f)))
+                {
+                    return false;
+                }
+
+                *concentration *= 1000.0f;
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+/* =========================================================
+ * Validacion extensible y acumulacion en RAM
+ * ========================================================= */
+
+static bool Api_IsSampleValid(
+    ApiModelId_t model,
+    uint8_t gasIndex,
+    float value
+)
+{
+    (void)gasIndex; /* Disponible para reglas por canal especifico */
+
+    if ((uint32_t)model >= (uint32_t)API_MODEL_COUNT)
+    {
+        return false;
+    }
+
+    if ((value != value) || (value > FLT_MAX) || (value < -FLT_MAX))
+    {
+        return false;
+    }
+
+    /* Desactivado temporalmente: límites min/max no aplican por ahora.
+     * Valores fuera de rango (p. ej. -73.7 ppb) se aceptan y se acumulan.
+     *
+    if ((value < apiModelInfo[model].minValue) ||
+        (value > apiModelInfo[model].maxValue))
+    {
+        return false;
+    }
+    */
+
+    return true;
+}
+
+
+static void Api_AccumulateValidSet(
+    uint8_t port,
+    ApiModelId_t model,
+    const float *values,
+    uint32_t currentTick
+)
+{
+    ApiAccumulator_t *acc;
+    uint8_t gasCount;
+
+    if ((port >= API_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)API_MODEL_COUNT) ||
+        (values == NULL))
+    {
+        return;
+    }
+
+    acc = &apiAccumulators[port];
+    gasCount = apiModelInfo[model].gasCount;
+
+    /* Todos los canales del conjunto deben ser validos antes de acumular. */
+    for (uint8_t i = 0U; i < gasCount; i++)
+    {
+        if (!Api_IsSampleValid(model, i, values[i]))
+        {
+            apiDiagnostics.outOfRangeCount++;
+            return;
+        }
+    }
+
+    if (acc->validSampleCount == 0U)
+    {
+        acc->windowStartTick = currentTick;
+    }
+
+    for (uint8_t i = 0U; i < gasCount; i++)
+    {
+        acc->sum[i] += (double)values[i];
+    }
+
+    acc->validSampleCount++;
+}
+
+
+static void Api_FlushAverages(uint32_t currentTick, bool force)
+{
+    for (uint8_t i = 0U; i < (uint8_t)API_PORT_COUNT; i++)
+    {
+        ApiModelId_t model = apiPortModel[i];
+        ApiAccumulator_t *acc = &apiAccumulators[i];
+        uint8_t gasCount;
+
+        if (!apiPortActive[i] ||
+            ((uint32_t)model >= (uint32_t)API_MODEL_COUNT))
+        {
+            continue;
+        }
+
+        gasCount = apiModelInfo[model].gasCount;
+
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+
+        uint32_t countSnapshot = acc->validSampleCount;
+        uint32_t startTickSnapshot = acc->windowStartTick;
+
+        if ((countSnapshot == 0U) ||
+            (!force && ((uint32_t)(currentTick - startTickSnapshot) <
+                        API_AVERAGING_PERIOD_MS)))
+        {
+            if (primask == 0U)
+            {
+                __enable_irq();
+            }
+            continue;
+        }
+
+        double sumSnapshot[3] = { acc->sum[0], acc->sum[1], acc->sum[2] };
+
+        if (primask == 0U)
+        {
+            __enable_irq();
+        }
+
+        float averages[3] = {0.0f, 0.0f, 0.0f};
+        double sampleCount = (double)countSnapshot;
+        double expectedSamples;
+        float validRatio;
+
+        for (uint8_t g = 0U; g < gasCount; g++)
+        {
+            averages[g] = (float)(sumSnapshot[g] / sampleCount);
+        }
+
+        if (force)
+        {
+            uint32_t elapsedMs = (uint32_t)(currentTick - startTickSnapshot);
+            uint32_t expectedPartial = (elapsedMs / API_COMMAND_PERIOD_MS) + 1U;
+
+            if (expectedPartial < countSnapshot)
+            {
+                expectedPartial = countSnapshot;
+            }
+            else if (expectedPartial > API_EXPECTED_SAMPLES_PER_WINDOW)
+            {
+                expectedPartial = API_EXPECTED_SAMPLES_PER_WINDOW;
+            }
+
+            expectedSamples = (double)expectedPartial;
+        }
+        else
+        {
+            expectedSamples = (double)API_EXPECTED_SAMPLES_PER_WINDOW;
+        }
+
+        validRatio = (float)(sampleCount / expectedSamples);
+
+        if (validRatio > 1.0f)
+        {
+            validRatio = 1.0f;
+        }
+
+        if (Api_QueueCsvRow(i, model, averages, validRatio))
+        {
+            primask = __get_PRIMASK();
+            __disable_irq();
+
+            for (uint8_t g = 0U; g < 3U; g++)
+            {
+                acc->sum[g] -= sumSnapshot[g];
+            }
+
+            acc->validSampleCount -= countSnapshot;
+            acc->windowStartTick = (acc->validSampleCount > 0U) ? currentTick : 0U;
+
+            if (primask == 0U)
+            {
+                __enable_irq();
+            }
+        }
+        /*
+         * Si la fila no se pudo formatear, el acumulador se conserva para
+         * reintentar en el proximo Tick. DataSecurity es quien decide si la
+         * cola esta llena y fuerza la pausa, no este driver.
+         */
+    }
+}
+
+
+/* =========================================================
+ * Fecha y hora CSV obtenidas desde Storage (DS3231 + SysTick)
+ * ========================================================= */
+
+static bool Api_GetCsvTimestamp(
+    char *destination,
+    size_t destinationSize
+)
+{
+    return Storage_GetCsvTimestamp(destination, destinationSize);
+}
+
+
+/* =========================================================
+ * Formato de concentracion y proporcion CSV (sin float printf)
+ * ========================================================= */
+
+static bool Api_FormatConcentration(
+    float value,
+    char *destination,
+    size_t destinationSize
+)
+{
+    double scaledValue;
+    int32_t milliValue;
+    int32_t integerPart;
+    int32_t fractionalPart;
+    uint32_t absoluteFraction;
+    int written;
+
+    if ((destination == NULL) || (destinationSize == 0U))
+    {
+        return false;
+    }
+
+    scaledValue = (double)value * 1000.0;
+
+    if ((scaledValue > ((double)INT32_MAX - 1.0)) ||
+        (scaledValue < ((double)INT32_MIN + 1.0)))
+    {
+        return false;
+    }
+
+    if (scaledValue >= 0.0)
+    {
+        milliValue = (int32_t)(scaledValue + 0.5);
+    }
+    else
+    {
+        milliValue = (int32_t)(scaledValue - 0.5);
+    }
+
+    integerPart = milliValue / 1000;
+    fractionalPart = milliValue % 1000;
+
+    if (fractionalPart < 0)
+    {
+        absoluteFraction = (uint32_t)(-fractionalPart);
+    }
+    else
+    {
+        absoluteFraction = (uint32_t)fractionalPart;
+    }
+
+    if ((milliValue < 0) && (integerPart == 0))
+    {
+        written = snprintf(
+            destination,
+            destinationSize,
+            "-0.%03lu",
+            (unsigned long)absoluteFraction
+        );
+    }
+    else
+    {
+        written = snprintf(
+            destination,
+            destinationSize,
+            "%ld.%03lu",
+            (long)integerPart,
+            (unsigned long)absoluteFraction
+        );
+    }
+
+    return ((written > 0) && ((size_t)written < destinationSize));
+}
+
+
+static bool Api_FormatRatio(
+    float ratio,
+    char *destination,
+    size_t destinationSize
+)
+{
+    if (ratio < 0.0f)
+    {
+        ratio = 0.0f;
+    }
+    else if (ratio > 1.0f)
+    {
+        ratio = 1.0f;
+    }
+
+    return Api_FormatConcentration(ratio, destination, destinationSize);
+}
+
+
+/* =========================================================
+ * Formatear y encolar una fila CSV (la escribe DataSecurity)
+ * ========================================================= */
+
+static bool Api_QueueCsvRow(
+    uint8_t port,
+    ApiModelId_t model,
+    const float *values,
+    float validRatio
+)
+{
+    char line[API_CSV_LINE_SIZE];
+    char filename[24];
+    char timestampText[20];
+    char formattedValues[3][20];
+    char formattedRatio[12];
+
+    int written;
+
+    if ((port >= API_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)API_MODEL_COUNT) ||
+        (values == NULL))
+    {
+        return false;
+    }
+
+    if (!Api_GetCsvTimestamp(timestampText, sizeof(timestampText)))
+    {
+        apiDiagnostics.formatErrorCount++;
+        return false;
+    }
+
+    for (uint8_t i = 0U; i < apiModelInfo[model].gasCount; i++)
+    {
+        if (!Api_FormatConcentration(
+                values[i],
+                formattedValues[i],
+                sizeof(formattedValues[i])))
+        {
+            apiDiagnostics.formatErrorCount++;
+            return false;
+        }
+    }
+
+    if (!Api_FormatRatio(
+            validRatio,
+            formattedRatio,
+            sizeof(formattedRatio)))
+    {
+        apiDiagnostics.formatErrorCount++;
+        return false;
+    }
+
+    switch (apiModelInfo[model].gasCount)
+    {
+        case 1U:
+            written = snprintf(
+                line,
+                sizeof(line),
+                "%s,%s,ppb,%s\r\n",
+                timestampText,
+                formattedValues[0],
+                formattedRatio
+            );
+            break;
+
+        case 2U:
+            written = snprintf(
+                line,
+                sizeof(line),
+                "%s,%s,%s,ppb,%s\r\n",
+                timestampText,
+                formattedValues[0],
+                formattedValues[1],
+                formattedRatio
+            );
+            break;
+
+        default:
+            written = snprintf(
+                line,
+                sizeof(line),
+                "%s,%s,%s,%s,ppb,%s\r\n",
+                timestampText,
+                formattedValues[0],
+                formattedValues[1],
+                formattedValues[2],
+                formattedRatio
+            );
+            break;
+    }
+
+    if ((written <= 0) || ((size_t)written >= sizeof(line)))
+    {
+        apiDiagnostics.formatErrorCount++;
+        return false;
+    }
+
+    if (!Api_BuildFilename(port, model, filename, sizeof(filename)))
+    {
+        apiDiagnostics.formatErrorCount++;
+        return false;
+    }
+
+    /* Una sola capa de almacenamiento: cola RAM + SD en DataSecurity. */
+    DataSecurity_EnqueueCsv(filename, apiModelInfo[model].csvHeader, line);
+
+    printf("[API] queued port=P%u model=%s file=%s line=%s",
+           (unsigned int)(port + 1U),
+           apiModelInfo[model].tag,
+           filename,
+           line);
+
+    return true;
+}
+
+
+/* =========================================================
+ * Procesamiento de una medicion individual
+ * ========================================================= */
+
+static void Api_ProcessMeasurement(
+    uint8_t port,
+    ApiModelId_t model,
+    uint8_t gasIndex,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    float concentration = 0.0f;
+    bool valueUnknown = false;
+    uint32_t currentTick;
+
+    ApiMeasurementSet_t *set;
+    const ApiModelInfo_t *info;
+
+    if ((port >= API_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)API_MODEL_COUNT))
+    {
+        return;
+    }
+
+    /*
+     * El modelo queda fijado por el primer dato recibido en el puerto.
+     * Si cambiara (no ocurre con un driver fijo por puerto), se reinicia
+     * el estado para no mezclar acumuladores ni conjuntos multigas.
+     */
+    if (!apiPortActive[port] || (apiPortModel[port] != model))
+    {
+        memset(&apiMeasurementSets[port], 0,
+               sizeof(apiMeasurementSets[port]));
+        memset(&apiAccumulators[port], 0,
+               sizeof(apiAccumulators[port]));
+        apiPortModel[port] = model;
+        apiPortActive[port] = true;
+    }
+
+    info = &apiModelInfo[model];
+
+    if (gasIndex >= info->gasCount)
+    {
+        return;
+    }
+
+    uint16_t expectedDeviceId = apiPortCustomIdSet[port]
+        ? apiPortDeviceId[port]
+        : info->deviceId;
+
+    if (!Api_ParseConcentration(
+            data,
+            length,
+            info->gasNames[gasIndex],
+            info->responseAlias,
+            expectedDeviceId,
+            &concentration,
+            &valueUnknown))
+    {
+        apiDiagnostics.parseErrorCount++;
+        printf("[API] parse err port=P%u model=%s gas=%s len=%u\r\n",
+               (unsigned int)(port + 1U),
+               info->tag,
+               info->gasNames[gasIndex],
+               (unsigned int)length);
+        return;
+    }
+
+    apiDiagnostics.responseCount++;
+
+    if (valueUnknown)
+    {
+        /* XXXX: el analizador esta iniciando/calentando, no hay medida aun.
+         * No es un error de trama ni un valor fuera de rango. */
+        apiDiagnostics.warmupCount++;
+        printf("[API] warmup port=P%u model=%s gas=%s val=XXXX (dispositivo iniciando)\r\n",
+               (unsigned int)(port + 1U),
+               info->tag,
+               info->gasNames[gasIndex]);
+        return;
+    }
+
+    {
+        char valText[20];
+
+        if (Api_FormatConcentration(concentration, valText, sizeof(valText)))
+        {
+            printf("[API] sample port=P%u model=%s gas=%s val=%s\r\n",
+                   (unsigned int)(port + 1U),
+                   info->tag,
+                   info->gasNames[gasIndex],
+                   valText);
+        }
+    }
+
+    currentTick = HAL_GetTick();
+
+    /* Equipos de un solo gas: validar y acumular directamente */
+    if (info->gasCount == 1U)
+    {
+        float singleValue[3] = {0.0f, 0.0f, 0.0f};
+
+        singleValue[0] = concentration;
+
+        Api_AccumulateValidSet(
+            port,
+            model,
+            singleValue,
+            currentTick
+        );
+
+        return;
+    }
+
+    /* Equipos multigas (reservado para futuras ampliaciones) */
+    set = &apiMeasurementSets[port];
+
+    if ((set->validMask != 0U) &&
+        ((uint32_t)(currentTick - set->firstMeasurementTick) >=
+         API_COLLECTION_WINDOW_MS))
+    {
+        set->validMask = 0U;
+        set->firstMeasurementTick = 0U;
+    }
+
+    if (set->validMask == 0U)
+    {
+        set->firstMeasurementTick = currentTick;
+    }
+
+    set->values[gasIndex] = concentration;
+    set->validMask |= (uint8_t)(1U << gasIndex);
+
+    if (set->validMask == info->completeMask)
+    {
+        Api_AccumulateValidSet(
+            port,
+            model,
+            set->values,
+            currentTick
+        );
+
+        set->validMask = 0U;
+        set->firstMeasurementTick = 0U;
+    }
+}
+
+
+/* =========================================================
+ * Callbacks especificos por modelo y comando
+ * ========================================================= */
+
+static void API400A_ProcessO3(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_400A, 0U, data, length);
+}
+
+static void API400E_ProcessO3(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_400E, 0U, data, length);
+}
+
+static void API100A_ProcessSO2(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_100A, 0U, data, length);
+}
+
+static void API201A_ProcessNH3(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_201A, 0U, data, length);
+}
+
+static void API300EU_ProcessCO(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_300EU, 0U, data, length);
+}
+
+static void API300E_ProcessCO(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_300E, 0U, data, length);
+}
+
+static void API200E_ProcessNO2(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_200E, 0U, data, length);
+}
+
+static void API200EU_ProcessNO2(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_200EU, 0U, data, length);
+}
+
+static void API101A_ProcessH2S(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    Api_ProcessMeasurement(port, API_MODEL_101A, 0U, data, length);
+}
+
+
+/* =========================================================
+ * Tramas TX completas: "T <id> <gas>" + CR
+ * ========================================================= */
+
+static const uint8_t api400a_o3_tx[] =
+{
+    'T', ' ', '4', '0', '0', ' ', 'O', '3', 0x0DU
+};
+
+static const uint8_t api400e_o3_tx[] =
+{
+    'T', ' ', '4', '0', '0', ' ', 'O', '3', 0x0DU
+};
+
+static const uint8_t api100a_so2_tx[] =
+{
+    'T', ' ', '1', '0', '0', ' ', 'S', 'O', '2', 0x0DU
+};
+
+static const uint8_t api201a_nh3_tx[] =
+{
+    'T', ' ', '2', '0', '1', ' ', 'N', 'H', '3', 0x0DU
+};
+
+static const uint8_t api300eu_co_tx[] =
+{
+    'T', ' ', '3', '0', '0', ' ', 'C', 'O', 0x0DU
+};
+
+static const uint8_t api300e_co_tx[] =
+{
+    'T', ' ', '3', '0', '0', ' ', 'C', 'O', 0x0DU
+};
+
+static const uint8_t api200e_no2_tx[] =
+{
+    'T', ' ', '2', '0', '0', ' ', 'N', 'O', '2', 0x0DU
+};
+
+static const uint8_t api200eu_no2_tx[] =
+{
+    'T', ' ', '2', '0', '0', ' ', 'N', 'O', '2', 0x0DU
+};
+
+static const uint8_t api101a_h2s_tx[] =
+{
+    'T', ' ', '1', '0', '1', ' ', 'H', '2', 'S', 0x0DU
+};
+
+
+/* =========================================================
+ * Descriptores de comandos
+ * ========================================================= */
+
+#define API_COMMAND_CONFIG(txArray, callbackFunction) \
+{                                                     \
+    .txData = (txArray),                              \
+    .txLength = (uint16_t)sizeof(txArray),            \
+    .periodMs = API_COMMAND_PERIOD_MS,                \
+    .timeoutMs = API_COMMAND_TIMEOUT_MS,              \
+    .maxResponseSize = API_MAX_RESPONSE_SIZE,         \
+    .ProcessResponse = (callbackFunction),            \
+    .rxMode = SENSOR_RX_IDLE,                         \
+    .responseLength = 0U,                             \
+    .terminator = 0U,                                 \
+    .idleTimeoutMs = 0U                               \
+}
+
+static const SensorCommand_t api400a_commands[] =
+{
+    API_COMMAND_CONFIG(api400a_o3_tx, API400A_ProcessO3)
+};
+
+static const SensorCommand_t api400e_commands[] =
+{
+    API_COMMAND_CONFIG(api400e_o3_tx, API400E_ProcessO3)
+};
+
+static const SensorCommand_t api100a_commands[] =
+{
+    API_COMMAND_CONFIG(api100a_so2_tx, API100A_ProcessSO2)
+};
+
+static const SensorCommand_t api201a_commands[] =
+{
+    API_COMMAND_CONFIG(api201a_nh3_tx, API201A_ProcessNH3)
+};
+
+static const SensorCommand_t api300eu_commands[] =
+{
+    API_COMMAND_CONFIG(api300eu_co_tx, API300EU_ProcessCO)
+};
+
+static const SensorCommand_t api300e_commands[] =
+{
+    API_COMMAND_CONFIG(api300e_co_tx, API300E_ProcessCO)
+};
+
+static const SensorCommand_t api200e_commands[] =
+{
+    API_COMMAND_CONFIG(api200e_no2_tx, API200E_ProcessNO2)
+};
+
+static const SensorCommand_t api200eu_commands[] =
+{
+    API_COMMAND_CONFIG(api200eu_no2_tx, API200EU_ProcessNO2)
+};
+
+static const SensorCommand_t api101a_commands[] =
+{
+    API_COMMAND_CONFIG(api101a_h2s_tx, API101A_ProcessH2S)
+};
+
+
+static const uint8_t *Api_GetTxData(
+    uint8_t port,
+    const SensorCommand_t *command,
+    uint16_t *outLength
+)
+{
+    uint16_t gasStart = 0U;
+    uint16_t gasLen   = 0U;
+    int      prefixLen;
+
+    if ((port >= API_PORT_COUNT) ||
+        (!apiPortCustomIdSet[port]) ||
+        (command == NULL) ||
+        (command->txData == NULL) ||
+        (command->txLength < 7U) ||
+        (outLength == NULL))
+    {
+        return NULL;
+    }
+
+    /* Las tramas por defecto tienen formato "T <id> <gas>\r" */
+    for (uint16_t i = 2U; i < (uint16_t)(command->txLength - 1U); i++)
+    {
+        if (command->txData[i] == (uint8_t)' ')
+        {
+            gasStart = (uint16_t)(i + 1U);
+            break;
+        }
+    }
+
+    if ((gasStart == 0U) || (gasStart >= (uint16_t)(command->txLength - 1U)))
+    {
+        return NULL;
+    }
+
+    gasLen = (uint16_t)((command->txLength - 1U) - gasStart);
+
+    prefixLen = snprintf(
+        (char *)apiPortTxBuffer[port],
+        API_TX_BUFFER_SIZE,
+        "T %u ",
+        (unsigned int)apiPortDeviceId[port]
+    );
+
+    if ((prefixLen <= 0) ||
+        (((size_t)prefixLen + (size_t)gasLen + 1U) >= API_TX_BUFFER_SIZE))
+    {
+        return NULL;
+    }
+
+    memcpy(&apiPortTxBuffer[port][prefixLen], &command->txData[gasStart], gasLen);
+    apiPortTxBuffer[port][(uint16_t)prefixLen + gasLen] = 0x0DU;
+    *outLength = (uint16_t)((uint16_t)prefixLen + gasLen + 1U);
+
+    return apiPortTxBuffer[port];
+}
+
+
+/* =========================================================
+ * Descriptores independientes de los nueve modelos
+ * ========================================================= */
+
+#define API_DRIVER_SERIAL_DEFAULTS             \
+    .baudRate   = API_DEFAULT_BAUDRATE,        \
+    .wordLength = UART_WORDLENGTH_8B,          \
+    .stopBits   = UART_STOPBITS_1,             \
+    .parity     = UART_PARITY_NONE
+
+const SensorDriver_t API400A_Driver =
+{
+    .family = "API",
+    .model = "400A",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api400a_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api400a_commands) / sizeof(api400a_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API400E_Driver =
+{
+    .family = "API",
+    .model = "400E",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api400e_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api400e_commands) / sizeof(api400e_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API100A_Driver =
+{
+    .family = "API",
+    .model = "100A",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api100a_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api100a_commands) / sizeof(api100a_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API201A_Driver =
+{
+    .family = "API",
+    .model = "201A",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api201a_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api201a_commands) / sizeof(api201a_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API300EU_Driver =
+{
+    .family = "API",
+    .model = "300EU",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api300eu_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api300eu_commands) / sizeof(api300eu_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API300E_Driver =
+{
+    .family = "API",
+    .model = "300E",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api300e_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api300e_commands) / sizeof(api300e_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API200E_Driver =
+{
+    .family = "API",
+    .model = "200E",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api200e_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api200e_commands) / sizeof(api200e_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API200EU_Driver =
+{
+    .family = "API",
+    .model = "200EU",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api200eu_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api200eu_commands) / sizeof(api200eu_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+const SensorDriver_t API101A_Driver =
+{
+    .family = "API",
+    .model = "101A",
+    API_DRIVER_SERIAL_DEFAULTS,
+    .commands = api101a_commands,
+    .commandCount = (uint16_t)(
+        sizeof(api101a_commands) / sizeof(api101a_commands[0])
+    ),
+    .ForceFlush = APIDriver_ForceFlush,
+    .GetTxData  = Api_GetTxData
+};
+
+
+/* =========================================================
+ * Inicializacion publica
+ * ========================================================= */
+
+void APIDriver_Init(void)
+{
+    memset(apiMeasurementSets, 0, sizeof(apiMeasurementSets));
+
+    memset(apiAccumulators, 0, sizeof(apiAccumulators));
+
+    memset(apiPortModel, 0, sizeof(apiPortModel));
+
+    memset(apiPortActive, 0, sizeof(apiPortActive));
+
+    memset(apiPortCustomIdSet, 0, sizeof(apiPortCustomIdSet));
+
+    memset(apiPortDeviceId, 0, sizeof(apiPortDeviceId));
+
+    memset(apiPortTxBuffer, 0, sizeof(apiPortTxBuffer));
+
+    memset(&apiDiagnostics, 0, sizeof(apiDiagnostics));
+}
+
+void APIDriver_SetPortDeviceId(uint8_t port, uint16_t deviceId)
+{
+    if (port >= API_PORT_COUNT)
+    {
+        return;
+    }
+
+    apiPortDeviceId[port]    = deviceId;
+    apiPortCustomIdSet[port] = true;
+}
+
+
+/* =========================================================
+ * Control publico de estado y cierre forzado
+ * ========================================================= */
+
+void APIDriver_ForceFlush(void)
+{
+    Api_FlushAverages(HAL_GetTick(), true);
+}
+
+void APIDriver_Tick(void)
+{
+    uint32_t currentTick = HAL_GetTick();
+
+    /* Cierra ventanas multigas incompletas y promedios de 60 s. */
+    Api_ExpireIncompleteSets(currentTick);
+    Api_FlushAverages(currentTick, false);
+}
+
+
+/* =========================================================
+ * Nombre de fichero: P<puerto>_<modelo>.csv (p. ej. P1_API400A.csv)
+ * ========================================================= */
+
+static bool Api_BuildFilename(
+    uint8_t port,
+    ApiModelId_t model,
+    char *destination,
+    size_t destinationSize
+)
+{
+    int written;
+
+    if ((port >= API_PORT_COUNT) ||
+        ((uint32_t)model >= (uint32_t)API_MODEL_COUNT) ||
+        (destination == NULL) ||
+        (destinationSize == 0U))
+    {
+        return false;
+    }
+
+    written = snprintf(
+        destination,
+        destinationSize,
+        "P%u_%s.csv",
+        (unsigned int)(port + 1U),
+        apiModelInfo[model].tag
+    );
+
+    return ((written > 0) && ((size_t)written < destinationSize));
+}
+
+
+/* =========================================================
+ * Vencimiento de conjuntos multigas incompletos
+ * ========================================================= */
+
+static void Api_ExpireIncompleteSets(uint32_t currentTick)
+{
+    for (uint8_t i = 0U; i < (uint8_t)API_PORT_COUNT; i++)
+    {
+        ApiModelId_t model = apiPortModel[i];
+        ApiMeasurementSet_t *set = &apiMeasurementSets[i];
+
+        if (!apiPortActive[i] ||
+            ((uint32_t)model >= (uint32_t)API_MODEL_COUNT) ||
+            (apiModelInfo[model].gasCount <= 1U))
+        {
+            continue;
+        }
+
+        if ((set->validMask != 0U) &&
+            (set->validMask != apiModelInfo[model].completeMask) &&
+            ((uint32_t)(currentTick - set->firstMeasurementTick) >=
+             API_COLLECTION_WINDOW_MS))
+        {
+            set->validMask = 0U;
+            set->firstMeasurementTick = 0U;
+        }
+    }
+}
+
+
+/* =========================================================
+ * Diagnostico publico
+ * ========================================================= */
+
+const APIDriver_Diagnostics_t *APIDriver_GetDiagnostics(void)
+{
+    return &apiDiagnostics;
+}

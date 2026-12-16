@@ -11,17 +11,19 @@
  * Configuración general
  * ========================================================= */
 
-#define TOTAL_PORTS             5U
+#define TOTAL_PORTS             8U
 
 /* Memoria RX total:
  * Incluye los dos bloques A/B de todos los puertos.
  */
-#define MAX_TOTAL_RX_MEMORY     2048U
+#define MAX_TOTAL_RX_MEMORY     6144U
 
 /* Cantidad máxima de comandos registrados entre todos
  * los puertos.
  */
-#define MAX_COMMANDS_TOTAL      32U
+#define MAX_COMMANDS_TOTAL      40U
+
+#define PORT_NONE               0xFFU
 
 
 /* =========================================================
@@ -34,9 +36,20 @@ typedef enum
     PORT_2,
     PORT_3,
     PORT_4,
-    PORT_5
+    PORT_5,
+    PORT_485,
+    PORT_485_2,
+    PORT_485_3
 
 } PortIndex_t;
+
+typedef enum
+{
+    PORT_MODE_RS232 = 0,
+    PORT_MODE_RS485_GPIO_DE,
+    PORT_MODE_RS485_RX_ONLY
+
+} PortTransportMode_t;
 
 
 /* =========================================================
@@ -44,6 +57,13 @@ typedef enum
  * ========================================================= */
 
 void PortManager_Init(void);
+
+void PortManager_ConfigureTransport(
+    PortIndex_t port,
+    PortTransportMode_t mode,
+    GPIO_TypeDef *dePort,
+    uint16_t dePin
+);
 
 bool PortManager_RegisterPort(
     PortIndex_t index,

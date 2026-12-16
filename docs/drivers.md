@@ -169,17 +169,38 @@ typedef struct {
 
 ## 4. Funciones públicas del ThermoDriver
 
+El driver **no escribe en la SD**: solo parsea, valida, promedia y entrega filas ya
+formateadas a `DataSecurity_EnqueueCsv()`. Toda la cola RAM, el lote, las cabeceras, los
+reintentos y la alarma viven en `Drivers/STORAGE/data_security.c`.
+
 | Función | Descripción |
 | :--- | :--- |
-| `ThermoDriver_Init(void)` | Limpia todos los acumuladores, conjuntos, buffers CSV, flags de cabecera y estado de retry. |
-| `ThermoDriver_StorageProcess(bool flushAll)` | Servidor público: en RUN acumula y vacía lote al llenarse (15 filas); al pausar (`flushAll=true`) vacía todo lo pendiente. Llama a `Thermo_ExpireIncompleteSets`, `Thermo_FlushAverages`, y `Thermo_FlushBuffers`. |
-| `ThermoDriver_ForceFlush(void)` | Fuerza cálculo y encolado de promedios parciales (útil al pausar o detener con el botón). |
-| `ThermoDriver_InvalidateHeaders(void)` | Invalida `thermoHeaderReady[]` para que se re-genere la cabecera al remontar SD. |
-| `ThermoDriver_HasStorageAlarm(void)` | Retorna `true` si hay alarma activa (SD ausente o error de escritura). |
-| `ThermoDriver_IsQueueEmpty(void)` | Retorna `true` si **todos** los buffers de lote por puerto están vacíos. |
-| `ThermoDriver_IsQueueFull(void)` | Retorna `true` si **algún** buffer de lote por puerto alcanzó `THERMO_CSV_BUFFER_ROWS` (15). |
-| `ThermoDriver_ResetStorageRetry(void)` | Reinicia contadores de retry: `thermoStorageRetryCount = 0; thermoStorageRetryPending = false`. |
-| `ThermoDriver_ForceFlush(void)` | Encola promedios parciales (útil al pausar). |
+| `ThermoDriver_Init(void)` | Limpia acumuladores, conjuntos multigas, ventanas de promediado y diagnósticos. Se llama una vez al arranque, tras `Storage_Init()`. |
+| `ThermoDriver_Tick(void)` | Servicio periódico ligero (una vez por `while(1)`, fuera de ISR): caduca conjuntos multigas incompletos y cierra las ventanas de 60 s vencidas. Las filas resultantes se encolan con `DataSecurity_EnqueueCsv()`. |
+| `ThermoDriver_ForceFlush(void)` | Cierra y encola los promedios **parciales** acumulados (ventana aún no cumplida). Se invoca desde `DataSecurity_ForceFlushAllDrivers()` a través del hook `.ForceFlush` del descriptor. |
+| `ThermoDriver_GetDiagnostics(void)` | Devuelve los contadores de diagnóstico del driver. |
+
+### 4.1 API común de drivers (`APIDriver` incluido)
+
+`APIDriver` expone exactamente el mismo patrón: `APIDriver_Init()`, `APIDriver_Tick()`,
+`APIDriver_ForceFlush()` y `APIDriver_GetDiagnostics()`, con 9 descriptores
+(`API400A`, `API400E`, `API100A`, `API101A`, `API200E`, `API200EU`, `API201A`, `API300E`, `API300EU`).
+
+Cada descriptor `SensorDriver_t` declara `.Tick` y `.ForceFlush`, lo que permite que `main.c`
+orqueste todos los puertos sin conocer internos de cada familia.
+
+### 4.2 Servicios de `DataSecurity` usados por `main.c`
+
+| Función | Descripción |
+| :--- | :--- |
+| `DataSecurity_Init(void)` | Reset de cola, alarma y caché de cabeceras (una vez al arranque). |
+| `DataSecurity_RegisterDriverRef(const SensorDriver_t *drv)` | Registra el descriptor de cada puerto activo para el flush global. |
+| `DataSecurity_Process(bool flushAll)` | Drena la cola: `flushAll=false` en RUN (lote de 15 filas), `true` en PAUSE (todo). Una apertura/escritura/cierre por fichero. |
+| `DataSecurity_EnqueueCsv(filename, header, line)` | Punto único de entrada de filas. Si la cola (160 filas) está llena, activa la alarma y fuerza el auto-pause. |
+| `DataSecurity_ForceFlushAllDrivers(void)` | Llama al `.ForceFlush` de todos los drivers registrados (cierre de promedios parciales). |
+| `DataSecurity_GetStatus(void)` | Estado agregado: `running`, `sd_ready`, `sd_safe_to_remove`, `storage_alarm`, `active_port_count`. |
+| `DataSecurity_IsQueueEmpty/IsQueueFull/HasStorageAlarm(void)` | Consultas para LEDs, auto-pause y desmontaje seguro. |
+| `DataSecurity_InvalidateHeaderCache(void)` | Invalida la caché de "cabecera ya verificada"; obligatorio tras remontar la SD. |
 
 ---
 
@@ -190,9 +211,9 @@ typedef struct {
 | `outOfRangeCount` | Muestras fuera del rango físico validado. |
 | `invalidResponseCount` | Respuestas que no pudieron ser parseadas. |
 | `formatErrorCount` | Errores de formato (snprintf, snprintf line size). |
-| `queueOverflowCount` | Intentos de escritura cuando el buffer ya está lleno. |
-| `recordsWritten` | Total de filas escritas en la SD (acumulativo). |
-| `storageErrorCount` | Errores de presencia/escritura en SD. |
+| `queueOverflowCount` | **Reservado**: la capacidad de cola la gestiona `DataSecurity`. |
+| `recordsWritten` | **Reservado**: el total acumulado de filas escritas lo lleva `DataSecurity`. |
+| `storageErrorCount` | **Reservado**: errores de presencia/escritura en SD los gestiona `DataSecurity`. |
 
 ---
 
@@ -250,24 +271,26 @@ o análogo para CO y O₃.
 
 ```mermaid
 flowchart TB
-    Note over TH: ThermoDriver
+    Note over TH: ThermoDriver / APIDriver
     Note over APP: main.c
+    Note over DS: DataSecurity
     Note over RTC: RTC Service
 
     %% Run mode
     RUN --> ACCUMULATE: cada 5 s muestra válida
-    ACCUMULATE --> AVG_60S: cada 60 s cierra ventana
-    AVG_60S --> ENQUEUE: fila CSV en buffer por puerto
-    ENQUEUE --> FLUSH: buffer lleno (15 filas) o pausa
+    ACCUMULATE --> AVG_60S: cada 60 s cierra ventana (Tick)
+    AVG_60S --> ENQUEUE: DataSecurity_EnqueueCsv(P<puerto>_<modelo>.csv)
+    ENQUEUE --> FLUSH: cola global >= 15 filas o pausa
 
     %% Pause mode
-    PAUSE --> FLUSH: volcado inmediato
-    FLUSH --> STORAGE: AppendFile(P<puerto>_TH<modelo>.csv)
+    PAUSE --> FORCE: ForceFlushAllDrivers (promedios parciales)
+    FORCE --> FLUSH: Process(flushAll=true)
+    FLUSH --> STORAGE: Storage_AppendFile por fichero (coalescing)
     STORAGE --> SD: f_open + f_write + f_close
 
     %% Fallback / alarm
     alt SD ausente
-    auto-pause: buffer lleno dispara pausa
+    auto-pause: cola global llena (160 filas) dispara pausa
     else
     normal: escritura continúa
     end
@@ -278,20 +301,23 @@ flowchart TB
 
 ### Secuencia paso a paso
 
-1. `ThermoDriver_StorageProcess(!RUN)` es llamado cada tick del `while(1)`.
+1. `ThermoDriver_Tick()` / `APIDriver_Tick()` se llaman cada vuelta del `while(1)`.
 2. Si `RUN`:
    - Cada vez que llega una muestra válida, `Thermo_AccumulateValidSet()` acumula.
-   - Cada 60 s (`THERMO_AVERAGING_PERIOD_MS`), `Thermo_FlushAverages()` promedia y encola una fila.
-   - Si el buffer del puerto alcanza `THERMO_CSV_BUFFER_ROWS` (=15, ~15 min), se dispara el volcado.
-3. Si `PAUSE` (`flushAll = true`):
-   - `Thermo_FlushAverages(..., true)` promedia con la fórmula de expectedPartial (cuenta huecos).
-   - Se vacía **todos** los buffers pending al Storage en una sola apertura/escritura/cierre.
-4. `Thermo_FlushPortBuffer()` por puerto:
-   - Verifica presencia de SD (`Storage_IsCardPresent`).
-   - Si está presente, llama a `Thermo_EnsureCsvHeader(port, model)` para crear cabecera si no existe.
-   - Abre el fichero `P<puerto>_TH<modelo>.csv`, escribe `buffer->length` bytes y cierra.
-   - Imprime `[THERMO] written <file> rows=<N> bytes=<M> total=<total>`.
-   - Si falla la escritura, activa la alarma y reintenta cada 5 s.
+   - Cada 60 s (`THERMO_AVERAGING_PERIOD_MS`), se promedia la ventana y se encola una fila con
+     `DataSecurity_EnqueueCsv("P5_TH42C.csv", header, line)` → log `[SECURITY] queued ... pending=N`.
+3. `DataSecurity_Process(false)` (RUN) solo drena cuando la cola global alcanza
+   `DATA_SECURITY_BATCH_THRESHOLD` (15 filas).
+4. Si `PAUSE`: `main` llama a `DataSecurity_ForceFlushAllDrivers()` (promedios parciales con la
+   fórmula de expectedPartial, que cuenta huecos) y después `DataSecurity_Process(true)`.
+5. El drenaje de `DataSecurity`:
+   - Sondea presencia de SD (CMD58 cada 5 s) y re-monta si la tarjeta volvió.
+   - Recorre la cola **en orden** agrupando filas del mismo fichero en un buffer de 1152 B; al
+     primer elemento que no cabe se detiene ese fichero para no reordenar filas.
+   - Verifica/crea la cabecera (con caché) y escribe con una sola llamada a `Storage_AppendFile`.
+   - Imprime `[SECURITY] drained rows=N files=M bytes=B pending=0 total=T`.
+   - Ante fallo de cabecera/escritura **no descarta la fila**: marca la alarma, hace `break` y
+     reintenta con backoff (1 s × 3, luego cada 5 s) más `Storage_Remount()`.
 
 ---
 
@@ -328,3 +354,23 @@ flowchart TB
 | Reset de retry | 3 intentos rápidos (1 s) + sondeo cada 5 s. |
 | Auto-pause | Si buffer lleno sin SD, se pausa para no perder datos en RAM. |
 | Cabezeras | Revalidadas al remontar (`ThermoDriver_InvalidateHeaders`). |
+
+
+---
+
+## 6. Drivers Adicionales y Direccionamiento Multi-Drop
+
+### BAM-1020 (`BAM1020Driver`)
+- **Baudrate:** `9600 8N1`.
+- **Protocolo:** Terminal Mode no bloqueante vía `PortManager`:
+  - `cmd 0`: handshake `0x0D, 0x0D, 0x0D` → terminador `'*'` (`BAM1020_IsCommandEnabled` lo habilita solo cuando `!terminalReady`).
+  - `cmd 1`: consulta `'3', 0x0D` → reporte CSV STANDARD/7500 (15 campos) terminado en `'*'`; tras 3 errores consecutivos reinicia `terminalReady = false` para re-handshake automático.
+- **CSV:** `P<n>_BAM1020.csv` (`timestamp,Conc,Flow,AT,BP,Status`), validando el retorno `bool` de `DataSecurity_EnqueueCsv`. Solo apto punto a punto (sin ID de esclavo).
+
+### Partisol 2025 (`Partisol2025_Driver`)
+- **Baudrate:** `9600 8N1`, modo streaming (`continuous_rx = 1U`, `SENSOR_RX_IDLE`).
+- **CSV:** `P<n>_PARTISOL.csv` (12 canales PRC). En RS-485 solo es compatible punto a punto en modo `PORT_MODE_RS485_RX_ONLY` (`DE=0, /RE=0`).
+
+### IDs Configurables para Bus Multi-Drop (`ThermoDriver` / `APIDriver`)
+- **`ThermoDriver_SetPortDeviceId(port, id)`:** personaliza el byte de dirección `(id + 128U)` por puerto lógico mediante `GetTxData`.
+- **`APIDriver_SetPortDeviceId(port, id)`:** personaliza `"T <id> <gas>\r"` y valida el ID recibido en `Api_ParseConcentration()` por puerto lógico.

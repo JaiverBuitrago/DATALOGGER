@@ -235,3 +235,17 @@ Todo es estático; no se usa `malloc`/`calloc`.
 - No se usa asignación dinámica en drivers ni en servicios.
 - Los callbacks de driver se ejecutan en el bucle principal, nunca en ISR.
 - Cualquier buffer nuevo debe ser estático y con límites verificados.
+
+
+---
+
+## 6. Configuración Actual de Puertos (`Core/Src/main.c`)
+
+| Puerto lógico | Estado | Driver | Periférico / Pines |
+| :--- | :---: | :--- | :--- |
+| `PORT_1` | `false` *(referencia)* | `NULL` | `UART4` (`PC10`/`PC11`) |
+| `PORT_2` | `true` | `API400A_Driver` | `UART5` (`PC12`/`PD2`) |
+| `PORT_3` | `true` | `Thermo42C_Driver` | `USART6` (`PG14`/`PG9`) |
+| `PORT_4` | `true` | `Partisol2025_Driver` | `UART7` (`PF7`/`PF6`) |
+| `PORT_5` | `true` | `BAM1020_Driver` | `UART9` (`PG1`/`PG0`) |
+| `PORT_485` | `false` *(base RS-485)* | `NULL` | `LPUART1` (`PB6`/`PB7` + `PF12` `RS485_DE`, `GPDMA1_Ch7`) |

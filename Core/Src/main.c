@@ -75,6 +75,8 @@ DMA_HandleTypeDef handle_GPDMA1_Channel6;
 DMA_HandleTypeDef handle_GPDMA1_Channel2;
 
 /* USER CODE BEGIN PV */
+UART_HandleTypeDef hlpuart1;
+DMA_HandleTypeDef handle_GPDMA1_Channel7;
 volatile uint8_t sd_dma_done = 0;
 /* Estado de control de adquisición por botón */
 #if HIL_AUTO_START
@@ -96,11 +98,12 @@ typedef struct
 
 static const PortConfiguration_t portConfiguration[] =
 {
-    {PORT_1, true, &API400A_Driver},
-    {PORT_2, true, &API100A_Driver},
+    {PORT_1, false, NULL},                  /* Referencia: {PORT_1, true, &API400A_Driver} */
+    {PORT_2, true, &API400A_Driver},
     {PORT_3, true, &Thermo42C_Driver},
-    {PORT_4, true, &Thermo48C_Driver},
-    {PORT_5, true, &BAM1020_Driver}   /* BAM-1020 (reemplazo de dispositivo en este puerto) */
+    {PORT_4, true, &Partisol2025_Driver},
+    {PORT_5, true, &BAM1020_Driver},
+    {PORT_485, false, NULL}                 /* Referencia RS-485: {PORT_485, true, &Thermo48C_Driver} */
 };
 /* USER CODE END PV */
 
@@ -118,6 +121,7 @@ static void MX_USART6_UART_Init(void);
 static void MX_SPI1_Init(void);
 static void MX_I2C1_Init(void);
 /* USER CODE BEGIN PFP */
+static void MX_LPUART1_Init(void);
 static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk);
 /* USER CODE END PFP */
 
@@ -210,6 +214,7 @@ int main(void)
   MX_I2C1_Init();
 
   /* USER CODE BEGIN 2 */
+  MX_LPUART1_Init();
 
   /* Initialize leds */
   BSP_LED_Init(LED_GREEN);
@@ -254,6 +259,10 @@ int main(void)
 
   ThermoDriver_Init();
 
+  /* Initialize Partisol Driver */
+
+  PartisolDriver_Init();
+
   /* Initialize BAM1020 Driver */
 
   BAM1020Driver_Init();
@@ -269,6 +278,13 @@ int main(void)
   /* Initialize PortManager */
 
   PortManager_Init();
+
+  PortManager_ConfigureTransport(
+      PORT_485,
+      PORT_MODE_RS485_GPIO_DE,
+      RS485_DE_GPIO_Port,
+      RS485_DE_Pin
+  );
 
   /* Register configured active ports */
 
@@ -373,6 +389,7 @@ int main(void)
 
     ThermoDriver_Tick();
     APIDriver_Tick();
+    PartisolDriver_Tick();
     BAM1020Driver_Tick();
 
     /* En RUN (flushAll == false) se acumula y se escribe por lotes;
@@ -973,11 +990,106 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
-
+  HAL_GPIO_WritePin(RS485_DE_GPIO_Port, RS485_DE_Pin, GPIO_PIN_RESET);
+  GPIO_InitStruct.Pin = RS485_DE_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(RS485_DE_GPIO_Port, &GPIO_InitStruct);
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
+static void MX_LPUART1_Init(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInitStruct = {0};
+
+  PeriphClkInitStruct.PeriphClockSelection = RCC_PERIPHCLK_LPUART1;
+  PeriphClkInitStruct.Lpuart1ClockSelection = RCC_LPUART1CLKSOURCE_PCLK3;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  __HAL_RCC_LPUART1_CLK_ENABLE();
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+
+  /* PB6 -> LPUART1_TX, PB7 -> LPUART1_RX (Pull-Up para evitar ruido en Hi-Z durante TX RS-485) */
+  GPIO_InitStruct.Pin = ARD_D1_TX_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.Alternate = GPIO_AF8_LPUART1;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  GPIO_InitStruct.Pin = ARD_D0_RX_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  GPIO_InitStruct.Alternate = GPIO_AF8_LPUART1;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  /* GPDMA1_REQUEST_LPUART1_RX Init (GPDMA1_Channel7) */
+  handle_GPDMA1_Channel7.Instance = GPDMA1_Channel7;
+  handle_GPDMA1_Channel7.Init.Request = GPDMA1_REQUEST_LPUART1_RX;
+  handle_GPDMA1_Channel7.Init.BlkHWRequest = DMA_BREQ_SINGLE_BURST;
+  handle_GPDMA1_Channel7.Init.Direction = DMA_PERIPH_TO_MEMORY;
+  handle_GPDMA1_Channel7.Init.SrcInc = DMA_SINC_FIXED;
+  handle_GPDMA1_Channel7.Init.DestInc = DMA_DINC_INCREMENTED;
+  handle_GPDMA1_Channel7.Init.SrcDataWidth = DMA_SRC_DATAWIDTH_BYTE;
+  handle_GPDMA1_Channel7.Init.DestDataWidth = DMA_DEST_DATAWIDTH_BYTE;
+  handle_GPDMA1_Channel7.Init.Priority = DMA_LOW_PRIORITY_LOW_WEIGHT;
+  handle_GPDMA1_Channel7.Init.SrcBurstLength = 1;
+  handle_GPDMA1_Channel7.Init.DestBurstLength = 1;
+  handle_GPDMA1_Channel7.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0|DMA_DEST_ALLOCATED_PORT0;
+  handle_GPDMA1_Channel7.Init.TransferEventMode = DMA_TCEM_BLOCK_TRANSFER;
+  handle_GPDMA1_Channel7.Init.Mode = DMA_NORMAL;
+  if (HAL_DMA_Init(&handle_GPDMA1_Channel7) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  __HAL_LINKDMA(&hlpuart1, hdmarx, handle_GPDMA1_Channel7);
+
+  if (HAL_DMA_ConfigChannelAttributes(&handle_GPDMA1_Channel7, DMA_CHANNEL_NPRIV) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  HAL_NVIC_SetPriority(GPDMA1_Channel7_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(GPDMA1_Channel7_IRQn);
+
+  HAL_NVIC_SetPriority(LPUART1_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(LPUART1_IRQn);
+
+  hlpuart1.Instance = LPUART1;
+  hlpuart1.Init.BaudRate = 115200;
+  hlpuart1.Init.WordLength = UART_WORDLENGTH_8B;
+  hlpuart1.Init.StopBits = UART_STOPBITS_1;
+  hlpuart1.Init.Parity = UART_PARITY_NONE;
+  hlpuart1.Init.Mode = UART_MODE_TX_RX;
+  hlpuart1.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  hlpuart1.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
+  hlpuart1.Init.ClockPrescaler = UART_PRESCALER_DIV1;
+  hlpuart1.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
+  if (HAL_UART_Init(&hlpuart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_SetTxFifoThreshold(&hlpuart1, UART_TXFIFO_THRESHOLD_1_8) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_SetRxFifoThreshold(&hlpuart1, UART_RXFIFO_THRESHOLD_1_8) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  if (HAL_UARTEx_DisableFifoMode(&hlpuart1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
     if (hspi == &hspi1) {
         sd_dma_done = 1;

@@ -8,6 +8,7 @@
 
 #define PORT_NO_COMMAND                   0xFFFFU
 #define PORT_MANAGER_RESUME_COOLDOWN_MS   2000U
+#define PORT_MANAGER_RS485_TURNAROUND_MS  30U
 
 
 /* =========================================================
@@ -19,6 +20,7 @@ extern UART_HandleTypeDef huart5;
 extern UART_HandleTypeDef huart6;
 extern UART_HandleTypeDef huart7;
 extern UART_HandleTypeDef huart9;
+extern UART_HandleTypeDef hlpuart1;
 
 
 /* =========================================================
@@ -31,7 +33,10 @@ static UART_HandleTypeDef * const portUarts[TOTAL_PORTS] =
     &huart5,
     &huart6,
     &huart7,
-    &huart9
+    &huart9,
+    &hlpuart1,
+    &hlpuart1,
+    &hlpuart1
 };
 
 
@@ -139,7 +144,32 @@ typedef struct
 
     volatile PortState_t state;
 
+
+    /* Transporte físico (RS232 / RS485 Half-Duplex / RX-only) */
+
+    PortTransportMode_t transportMode;
+
+    GPIO_TypeDef *dePort;
+
+    uint16_t dePin;
+
 } PortContainer_t;
+
+
+/* =========================================================
+ * Arbitraje de bus físico por UART (RS-485 multi-drop)
+ * ========================================================= */
+
+typedef struct
+{
+    UART_HandleTypeDef *huart;
+    volatile bool       busBusy;
+    volatile bool       isShared;
+    bool                hasActivity;
+    volatile uint8_t    activeLogicalPort;
+    uint32_t            lastBusActivityTick;
+    uint32_t            turnaroundMs;
+} PhysicalBusState_t;
 
 
 /* =========================================================
@@ -160,6 +190,8 @@ static CommandRuntime_t commandMemory[MAX_COMMANDS_TOTAL];
  * ========================================================= */
 
 static PortContainer_t ports[TOTAL_PORTS];
+
+static PhysicalBusState_t physicalBuses[TOTAL_PORTS];
 
 
 /* =========================================================
@@ -185,7 +217,8 @@ static void PortManager_UpdatePending(
 );
 
 static void PortManager_SelectCommand(
-    PortContainer_t *port
+    PortContainer_t *port,
+    uint32_t currentTime
 );
 
 static void PortManager_StartCommand(
@@ -214,6 +247,71 @@ static PortContainer_t *PortManager_FindPortByUart(
     UART_HandleTypeDef *huart
 );
 
+static void PortManager_SetRs485De(
+    const PortContainer_t *port,
+    bool assertTx
+);
+
+static HAL_StatusTypeDef PortManager_ArmRxDma(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+);
+
+
+/* =========================================================
+ * Helpers de bus físico
+ * ========================================================= */
+
+static PhysicalBusState_t *PortManager_FindPhysicalBus(
+    UART_HandleTypeDef *huart
+)
+{
+    if (huart == NULL)
+    {
+        return NULL;
+    }
+
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        if (physicalBuses[i].huart == huart)
+        {
+            return &physicalBuses[i];
+        }
+    }
+
+    return NULL;
+}
+
+static PhysicalBusState_t *PortManager_GetOrCreatePhysicalBus(
+    UART_HandleTypeDef *huart
+)
+{
+    PhysicalBusState_t *bus = PortManager_FindPhysicalBus(huart);
+
+    if ((bus != NULL) || (huart == NULL))
+    {
+        return bus;
+    }
+
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        if (physicalBuses[i].huart == NULL)
+        {
+            physicalBuses[i].huart               = huart;
+            physicalBuses[i].busBusy             = false;
+            physicalBuses[i].isShared            = false;
+            physicalBuses[i].hasActivity         = false;
+            physicalBuses[i].activeLogicalPort   = PORT_NONE;
+            physicalBuses[i].lastBusActivityTick = 0U;
+            physicalBuses[i].turnaroundMs        = PORT_MANAGER_RS485_TURNAROUND_MS;
+            return &physicalBuses[i];
+        }
+    }
+
+    return NULL;
+}
+
 
 /* =========================================================
  * Inicialización
@@ -226,6 +324,8 @@ void PortManager_Init(void)
     memset(commandMemory, 0, sizeof(commandMemory));
 
     memset(ports, 0, sizeof(ports));
+
+    memset(physicalBuses, 0, sizeof(physicalBuses));
 
     rxMemoryUsed = 0U;
 
@@ -240,7 +340,104 @@ void PortManager_Init(void)
         ports[i].state = PORT_OFF;
 
         ports[i].currentCommand = PORT_NO_COMMAND;
+
+        physicalBuses[i].activeLogicalPort = PORT_NONE;
+        physicalBuses[i].turnaroundMs      = PORT_MANAGER_RS485_TURNAROUND_MS;
     }
+}
+
+void PortManager_ConfigureTransport(
+    PortIndex_t port,
+    PortTransportMode_t mode,
+    GPIO_TypeDef *dePort,
+    uint16_t dePin
+)
+{
+    if ((uint32_t)port >= TOTAL_PORTS)
+    {
+        return;
+    }
+
+    ports[port].transportMode = mode;
+    ports[port].dePort        = dePort;
+    ports[port].dePin         = dePin;
+
+    PortManager_SetRs485De(&ports[port], false);
+}
+
+static void PortManager_SetRs485De(
+    const PortContainer_t *port,
+    bool assertTx
+)
+{
+    if ((port == NULL) || (port->dePort == NULL))
+    {
+        return;
+    }
+
+    if (port->transportMode == PORT_MODE_RS485_GPIO_DE)
+    {
+        HAL_GPIO_WritePin(
+            port->dePort,
+            port->dePin,
+            assertTx ? GPIO_PIN_SET : GPIO_PIN_RESET
+        );
+    }
+    else if (port->transportMode == PORT_MODE_RS485_RX_ONLY)
+    {
+        HAL_GPIO_WritePin(
+            port->dePort,
+            port->dePin,
+            GPIO_PIN_RESET
+        );
+    }
+}
+
+static HAL_StatusTypeDef PortManager_ArmRxDma(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+)
+{
+    uint16_t rxLength;
+
+    if ((port == NULL) || (port->huart == NULL) ||
+        (config == NULL) || (port->activeRxBuffer == NULL))
+    {
+        return HAL_ERROR;
+    }
+
+    rxLength = (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+        ? config->responseLength
+        : config->maxResponseSize;
+
+    if (flushBeforeArm)
+    {
+        __HAL_UART_FLUSH_DRREGISTER(port->huart);
+        __HAL_UART_CLEAR_FLAG(
+            port->huart,
+            UART_CLEAR_OREF |
+            UART_CLEAR_FEF  |
+            UART_CLEAR_NEF  |
+            UART_CLEAR_PEF  |
+            UART_CLEAR_IDLEF
+        );
+    }
+
+    if (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+    {
+        return HAL_UART_Receive_DMA(
+            port->huart,
+            port->activeRxBuffer,
+            rxLength
+        );
+    }
+
+    return HAL_UARTEx_ReceiveToIdle_DMA(
+        port->huart,
+        port->activeRxBuffer,
+        rxLength
+    );
 }
 
 
@@ -302,14 +499,66 @@ bool PortManager_RegisterPort(
     }
 
 
-    /* Evitar duplicar UART */
+    /* Verificar si el nuevo driver usa recepción continua */
+
+    bool newUsesContinuousRx = false;
+
+    for (uint16_t i = 0U; i < driver->commandCount; i++)
+    {
+        if (driver->commands[i].continuous_rx != 0U)
+        {
+            newUsesContinuousRx = true;
+            break;
+        }
+    }
+
+
+    /* Evitar duplicar UART en RS-232 / streaming; permitir compartir
+     * únicamente en RS-485 GPIO DE con mismo baudrate/framing y sin
+     * recepción continua (excluyendo Partisol y BAM1020). */
+
+    bool sharesUart = false;
 
     for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
     {
         if ((i != (uint8_t)index) &&
+            (ports[i].state != PORT_OFF) &&
             (ports[i].huart == huart))
         {
-            return false;
+            bool existingContinuousRx = false;
+
+            if (ports[i].driver != NULL)
+            {
+                for (uint16_t c = 0U; c < ports[i].driver->commandCount; c++)
+                {
+                    if (ports[i].driver->commands[c].continuous_rx != 0U)
+                    {
+                        existingContinuousRx = true;
+                        break;
+                    }
+                }
+            }
+
+            if ((ports[index].transportMode != PORT_MODE_RS485_GPIO_DE) ||
+                (ports[i].transportMode != PORT_MODE_RS485_GPIO_DE) ||
+                (ports[i].driver == NULL) ||
+                (ports[i].driver->baudRate != driver->baudRate) ||
+                (ports[i].driver->wordLength != driver->wordLength) ||
+                (ports[i].driver->stopBits != driver->stopBits) ||
+                (ports[i].driver->parity != driver->parity) ||
+                newUsesContinuousRx ||
+                existingContinuousRx ||
+                (driver->family == NULL) ||
+                (ports[i].driver->family == NULL) ||
+                (strcmp(driver->family, "Partisol") == 0) ||
+                (strcmp(driver->family, "BAM1020") == 0) ||
+                (strcmp(ports[i].driver->family, "Partisol") == 0) ||
+                (strcmp(ports[i].driver->family, "BAM1020") == 0))
+            {
+                return false;
+            }
+
+            sharesUart = true;
         }
     }
 
@@ -425,21 +674,37 @@ bool PortManager_RegisterPort(
 
     /* =====================================================
      * Reconfigurar periférico UART según el driver
+     * (si comparte UART ya inicializada, mantener config)
      * ===================================================== */
 
-    huart->Init.BaudRate   = driver->baudRate;
-    huart->Init.WordLength = driver->wordLength;
-    huart->Init.StopBits   = driver->stopBits;
-    huart->Init.Parity     = driver->parity;
+    if (!sharesUart)
+    {
+        huart->Init.BaudRate   = driver->baudRate;
+        huart->Init.WordLength = driver->wordLength;
+        huart->Init.StopBits   = driver->stopBits;
+        huart->Init.Parity     = driver->parity;
 
-    if (HAL_UART_Init(huart) != HAL_OK)
+        if (HAL_UART_Init(huart) != HAL_OK)
+        {
+            return false;
+        }
+
+        if (HAL_UARTEx_DisableFifoMode(huart) != HAL_OK)
+        {
+            return false;
+        }
+    }
+
+    PhysicalBusState_t *bus = PortManager_GetOrCreatePhysicalBus(huart);
+
+    if (bus == NULL)
     {
         return false;
     }
 
-    if (HAL_UARTEx_DisableFifoMode(huart) != HAL_OK)
+    if (sharesUart)
     {
-        return false;
+        bus->isShared = true;
     }
 
 
@@ -626,8 +891,11 @@ void PortManager_OnPause(void)
 
         if (port->state == PORT_OFF)
         {
+            PortManager_SetRs485De(port, false);
             continue;
         }
+
+        PortManager_SetRs485De(port, false);
 
         if ((port->state != PORT_IDLE) ||
             port->txActive ||
@@ -653,7 +921,25 @@ static PortContainer_t *PortManager_FindPortByUart(
     UART_HandleTypeDef *huart
 )
 {
+    PhysicalBusState_t *bus;
+
     if (huart == NULL)
+    {
+        return NULL;
+    }
+
+    bus = PortManager_FindPhysicalBus(huart);
+
+    if ((bus != NULL) &&
+        (bus->busBusy) &&
+        (bus->activeLogicalPort < TOTAL_PORTS) &&
+        (ports[bus->activeLogicalPort].state != PORT_OFF) &&
+        (ports[bus->activeLogicalPort].huart == huart))
+    {
+        return &ports[bus->activeLogicalPort];
+    }
+
+    if ((bus != NULL) && (bus->isShared) && (!bus->busBusy))
     {
         return NULL;
     }
@@ -721,12 +1007,34 @@ static void PortManager_UpdatePending(
  * ========================================================= */
 
 static void PortManager_SelectCommand(
-    PortContainer_t *port
+    PortContainer_t *port,
+    uint32_t currentTime
 )
 {
+    PhysicalBusState_t *bus;
+    uint8_t portIndex;
+
     if (port->state != PORT_IDLE)
     {
         return;
+    }
+
+    bus = PortManager_FindPhysicalBus(port->huart);
+    portIndex = (uint8_t)(port - &ports[0]);
+
+    if (bus != NULL)
+    {
+        if (bus->busBusy)
+        {
+            return;
+        }
+
+        if ((bus->isShared || (port->transportMode == PORT_MODE_RS485_GPIO_DE)) &&
+            bus->hasActivity &&
+            ((uint32_t)(currentTime - bus->lastBusActivityTick) < bus->turnaroundMs))
+        {
+            return;
+        }
     }
 
     for (uint16_t i = 0U; i < port->commandCount; i++)
@@ -737,6 +1045,12 @@ static void PortManager_SelectCommand(
             {
                 port->commands[i].pending = false;
                 continue;
+            }
+
+            if (bus != NULL)
+            {
+                bus->busBusy           = true;
+                bus->activeLogicalPort = portIndex;
             }
 
             port->currentCommand = i;
@@ -764,8 +1078,6 @@ static void PortManager_StartCommand(
     const SensorCommand_t *config;
 
     uint16_t commandIndex;
-
-    uint16_t rxLength;
 
 
     commandIndex = port->currentCommand;
@@ -802,6 +1114,8 @@ static void PortManager_StartCommand(
 
     if (config->continuous_rx && port->rxDmaActive)
     {
+        PortManager_SetRs485De(port, false);
+
         port->state = PORT_WAIT_RX;
 
         return;
@@ -835,57 +1149,81 @@ static void PortManager_StartCommand(
     port->uartErrorCode = HAL_UART_ERROR_NONE;
 
 
-    /* =====================================================
-     * Determinar longitud DMA
-     * ===================================================== */
+    const uint8_t *txData = config->txData;
+    uint16_t txLength = config->txLength;
 
-    if (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+    if ((port->driver != NULL) && (port->driver->GetTxData != NULL))
     {
-        rxLength = config->responseLength;
-    }
-    else
-    {
-        rxLength = config->maxResponseSize;
-    }
-
-
-    /* =====================================================
-     * Limpiar RDR y flags residuales antes de armar DMA
-     * ===================================================== */
-
-    if (!config->continuous_rx)
-    {
-        __HAL_UART_FLUSH_DRREGISTER(port->huart);
-        __HAL_UART_CLEAR_FLAG(
-            port->huart,
-            UART_CLEAR_OREF |
-            UART_CLEAR_FEF  |
-            UART_CLEAR_NEF  |
-            UART_CLEAR_PEF  |
-            UART_CLEAR_IDLEF
+        uint16_t customLength = 0U;
+        const uint8_t *customData = port->driver->GetTxData(
+            (uint8_t)(port - &ports[0]),
+            config,
+            &customLength
         );
+
+        if ((customData != NULL) && (customLength > 0U))
+        {
+            txData   = customData;
+            txLength = customLength;
+        }
     }
+
 
     /* =====================================================
-     * Iniciar recepción DMA antes de transmitir
+     * RS485 Half-Duplex (GPIO DE): transmitir primero con DE=1,
+     * y en HAL_UART_TxCpltCallback bajar DE=0, limpiar RDR/flags
+     * y armar RX DMA.
      * ===================================================== */
 
-    if (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+    if ((port->transportMode == PORT_MODE_RS485_GPIO_DE) &&
+        (!config->continuous_rx) &&
+        (txLength > 0U))
     {
-        status = HAL_UART_Receive_DMA(
+        port->txActive = true;
+
+        PortManager_SetRs485De(port, true);
+
+        status = HAL_UART_Transmit_IT(
             port->huart,
-            port->activeRxBuffer,
-            rxLength
+            (uint8_t *)txData,
+            txLength
         );
+
+        if (status != HAL_OK)
+        {
+            PortManager_SetRs485De(port, false);
+
+            port->txActive = false;
+
+            port->uartErrorCode = HAL_UART_GetError(port->huart);
+
+            port->rxError = true;
+
+            port->state = PORT_ERROR;
+
+            return;
+        }
+
+        port->responseStartTick = HAL_GetTick();
+
+        port->state = PORT_WAIT_RX;
+
+        return;
     }
-    else
-    {
-        status = HAL_UARTEx_ReceiveToIdle_DMA(
-            port->huart,
-            port->activeRxBuffer,
-            rxLength
-        );
-    }
+
+
+    /* =====================================================
+     * RS232 / RS485 RX-only / streaming: asegurar DE=0 y
+     * armar recepción DMA antes de transmitir (si aplica).
+     * ===================================================== */
+
+    PortManager_SetRs485De(port, false);
+
+    status = PortManager_ArmRxDma(
+        port,
+        config,
+        !config->continuous_rx
+    );
 
 
     if (status != HAL_OK)
@@ -904,12 +1242,13 @@ static void PortManager_StartCommand(
 
 
     /* =====================================================
-     * Para modo continuo (streaming): no enviar comando de solicitud,
-     * solo mantener RX DMA activo. El puerto permanece recibiendo
-     * constantemente sin depender de un comando TX.
+     * Para modo continuo (streaming) o RS485 RX-only: no enviar
+     * comando de solicitud (p. ej. partisol_dummy_tx), solo
+     * mantener RX DMA activo con DE=0.
      * ===================================================== */
 
-    if (config->continuous_rx)
+    if (config->continuous_rx ||
+        (port->transportMode == PORT_MODE_RS485_RX_ONLY))
     {
         port->txActive = false;
         port->txComplete = true;
@@ -930,8 +1269,8 @@ static void PortManager_StartCommand(
 
     status = HAL_UART_Transmit_IT(
         port->huart,
-        (uint8_t *)config->txData,
-        config->txLength
+        (uint8_t *)txData,
+        txLength
     );
 
 
@@ -1018,6 +1357,8 @@ static bool PortManager_AbortTransaction(
 {
     HAL_StatusTypeDef status;
 
+    PortManager_SetRs485De(port, false);
+
 
     if (port->txActive)
     {
@@ -1065,6 +1406,8 @@ static void PortManager_ReleaseCommand(
 {
     uint16_t commandIndex = port->currentCommand;
     CommandRuntime_t *command = NULL;
+    PhysicalBusState_t *bus;
+    uint8_t portIndex = (uint8_t)(port - &ports[0]);
 
 
     if (commandIndex < port->commandCount)
@@ -1084,6 +1427,16 @@ static void PortManager_ReleaseCommand(
         }
 
         command->lastExecution = HAL_GetTick();
+    }
+
+    bus = PortManager_FindPhysicalBus(port->huart);
+
+    if ((bus != NULL) && (bus->activeLogicalPort == portIndex))
+    {
+        bus->busBusy             = false;
+        bus->activeLogicalPort   = PORT_NONE;
+        bus->lastBusActivityTick = HAL_GetTick();
+        bus->hasActivity         = true;
     }
 
 
@@ -1137,7 +1490,7 @@ static void PortManager_ProcessPort(
 
         case PORT_IDLE:
 
-            PortManager_SelectCommand(port);
+            PortManager_SelectCommand(port, currentTime);
 
             break;
 
@@ -1419,10 +1772,32 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
         return;
     }
 
+    PortManager_SetRs485De(port, false);
+
 
     port->txActive = false;
 
     port->txComplete = true;
+
+    if ((port->transportMode == PORT_MODE_RS485_GPIO_DE) &&
+        (port->state == PORT_WAIT_RX) &&
+        (!port->rxDmaActive) &&
+        (port->currentCommand < port->commandCount))
+    {
+        const SensorCommand_t *config = port->commands[port->currentCommand].config;
+        HAL_StatusTypeDef status = PortManager_ArmRxDma(port, config, true);
+
+        if (status == HAL_OK)
+        {
+            port->rxDmaActive = true;
+            port->responseStartTick = HAL_GetTick();
+        }
+        else
+        {
+            port->uartErrorCode = HAL_UART_GetError(port->huart);
+            port->rxError = true;
+        }
+    }
 }
 
 
@@ -1443,6 +1818,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     {
         return;
     }
+
+    PortManager_SetRs485De(port, false);
 
 
     if ((port->state != PORT_TX) &&
@@ -1508,6 +1885,8 @@ void HAL_UARTEx_RxEventCallback(
     {
         return;
     }
+
+    PortManager_SetRs485De(port, false);
 
 
     if ((port->state != PORT_TX) &&
@@ -1721,6 +2100,8 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
         return;
     }
 
+    PortManager_SetRs485De(port, false);
+
 
     if ((port->state != PORT_TX) &&
         (port->state != PORT_WAIT_RX))
@@ -1755,7 +2136,18 @@ void PortManager_Process(void)
 
         if (port->state == PORT_OFF)
         {
+            PortManager_SetRs485De(port, false);
             continue;
+        }
+
+        if (!port->txActive)
+        {
+            PhysicalBusState_t *bus = PortManager_FindPhysicalBus(port->huart);
+
+            if ((bus == NULL) || (!bus->busBusy) || (bus->activeLogicalPort == i))
+            {
+                PortManager_SetRs485De(port, false);
+            }
         }
 
 

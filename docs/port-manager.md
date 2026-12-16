@@ -31,8 +31,8 @@ longitud y el índice de puerto. El driver se encarga de parsear, validar y acum
 | **MCU** | STM32H563ZI (640 KB RAM, 2 MB Flash). |
 | **Carga esperada** | 5–6 sensores UART simultáneos, 1–3 comandos cada uno, periodo 1 s…60 s. |
 | **Loop principal** | Polling puro de flags (`while(1) { revisar flags; }`); sin `WFI` todavía. |
-| **Memoria RX** | 2048 bytes totales (`MAX_TOTAL_RX_MEMORY`), compartidos por todos los puertos. |
-| **Comandos totales** | `MAX_COMMANDS_TOTAL = 32`; límite global de registros registrados. |
+| **Memoria RX** | 6144 bytes totales (`MAX_TOTAL_RX_MEMORY`), compartidos por todos los puertos. |
+| **Comandos totales** | `MAX_COMMANDS_TOTAL = 40`; límite global de comandos registrados (`TOTAL_PORTS = 8`). |
 
 ### Memoria RX
 
@@ -205,3 +205,16 @@ typedef enum {
 | Canales GPDMA | Asignación estática por puerto/dirección |
 | MCU | STM32H563 (Nucleo H563ZI), GPDMA, 640 KB RAM |
 | Filosofía | Diseñar para el caso real conocido → medir → agregar complejidad solo si se justifica por evidencia |
+
+
+---
+
+## 5. Soporte RS-485 (`PORT_485`) y Multi-Drop
+
+- **Puerto físico dedicado (`PORT_485`):** `LPUART1` (`PB6` TX / `D1`, `PB7` RX / `D0` con `GPIO_PULLUP`, `PF12` / `D8` como `RS485_DE`, y `GPDMA1_Channel7` para RX). Los puertos `PORT_1`..`PORT_5` permanecen intactos en `PORT_MODE_RS232`.
+- **Modos de transporte (`PortTransportMode_t`):**
+  - `PORT_MODE_RS232`: modo estándar 1:1 (default).
+  - `PORT_MODE_RS485_GPIO_DE`: afirma `DE=1` antes de `HAL_UART_Transmit_IT`, baja `DE=0` en `HAL_UART_TxCpltCallback` (`USART_ISR_TC`), limpia `RDR`/flags y arma RX DMA. Fuerza `DE=0` en `PORT_TIMEOUT`, `PORT_ERROR` y `PortManager_OnPause()`.
+  - `PORT_MODE_RS485_RX_ONLY`: mantiene `DE=0` fijo y omite transmisiones (uso para streaming como `Partisol2025_Driver`).
+- **Bus compartido (`PORT_485`, `PORT_485_2`, `PORT_485_3`):** `PortManager` arbitra el acceso a `hlpuart1` con guarda de turnaround de `30 ms`, excluyendo drivers sin direccionamiento (`Partisol`, `BAM1020`) o `continuous_rx`.
+- **Hooks opcionales en `SensorDriver_t`:** `IsCommandEnabled`, `OnCommandError` y `GetTxData` (`NULL`-safe para todos los drivers).

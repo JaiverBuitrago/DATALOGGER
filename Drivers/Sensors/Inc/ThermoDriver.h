@@ -27,58 +27,39 @@ extern const SensorDriver_t Thermo49I_Driver;
 void ThermoDriver_Init(void);
 
 /*
+ * Configura el ID de nodo Thermo (0..127) para un puerto lógico.
+ * En tramas TX se envía (deviceId + 128). Si no se llama, cada modelo
+ * usa su ID por defecto (42C=42, 43C=43, 48C=48, 48I=49, 49C=49, 49I=50).
+ */
+void ThermoDriver_SetPortDeviceId(uint8_t port, uint8_t deviceId);
+
+/*
  * Fuerza el cálculo y encolado de los promedios parciales acumulados
  * en RAM (útil al pausar o detener la adquisición con el botón de usuario).
+ * Se invoca desde DataSecurity a través del hook .ForceFlush.
  */
 void ThermoDriver_ForceFlush(void);
 
 /*
- * Invalida el estado en RAM de las cabeceras CSV creadas.
- * Debe llamarse al remontar o cambiar la tarjeta SD en caliente.
- */
-void ThermoDriver_InvalidateHeaders(void);
-
-/*
- * Indica si todos los buffers de lote por puerto están vacíos
- * (no queda ningún registro pendiente de escribir en SD).
- */
-bool ThermoDriver_IsQueueEmpty(void);
-
-/*
- * Indica si hubo un fallo de presencia o escritura en SD pendiente de resolver.
- */
-bool ThermoDriver_HasStorageAlarm(void);
-
-/*
- * Indica si el buffer de lote de algún puerto alcanzó su capacidad máxima
- * (THERMO_CSV_BUFFER_ROWS filas). Con la SD ausente dispara el auto-pause.
- */
-bool ThermoDriver_IsQueueFull(void);
-
-
-void ThermoDriver_ResetStorageRetry(void);
-
-/*
- * Procesa el cierre de ventanas de promediado y el volcado de los buffers CSV.
+ * Servicio periódico ligero: ejecutar UNA VEZ por loop del while(1).
  *
- * Cada puerto tiene su propio fichero (P<puerto>_<modelo>.csv) y su propio
- * buffer de lote. En RUN las filas se acumulan en RAM y solo se escribe a la
- * SD al llenarse el buffer del puerto (THERMO_CSV_BUFFER_ROWS, ~15 min).
- * Con flushAll = true (pausa) se vuelca de inmediato todo lo pendiente.
+ * Solo cierra ventanas de promediado de 60 s y descarta conjuntos multigas
+ * incompletos. Las filas resultantes se entregan a DataSecurity_EnqueueCsv(),
+ * que es quien gestiona la cola RAM, la SD, los reintentos y las cabeceras.
  *
  * Debe llamarse desde el while(1), fuera de callbacks e ISR.
  */
-void ThermoDriver_StorageProcess(bool flushAll);
+void ThermoDriver_Tick(void);
 
 /* Contadores de diagnóstico del driver. */
 typedef struct
 {
     uint32_t invalidResponseCount;
     uint32_t outOfRangeCount;
-    uint32_t queueOverflowCount;
+    uint32_t queueOverflowCount;   /* Reservado (lo gestiona DataSecurity) */
     uint32_t formatErrorCount;
-    uint32_t storageErrorCount;
-    uint32_t recordsWritten;
+    uint32_t storageErrorCount;    /* Reservado (lo gestiona DataSecurity) */
+    uint32_t recordsWritten;       /* Reservado (lo cuenta DataSecurity) */
 } ThermoDriver_Diagnostics_t;
 
 const ThermoDriver_Diagnostics_t *ThermoDriver_GetDiagnostics(void);

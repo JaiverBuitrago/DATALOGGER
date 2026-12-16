@@ -7,9 +7,9 @@ Guía de pruebas en campo real con el firmware **DATALOGGER** sobre NUCLEO-H563Z
 ## 1. Estado actual del firmware
 
 - **Arquitectura:** bare-metal, sin RTOS.
-- **Conectividad validada:** 5 UART, microSD, RTC DS3231.
-- **Sensores validados:** Thermo 42C en `PORT_5` (COM5).
-- **Hardware usado:** NUCLEO-H563ZI, adaptador USB-RS232 en COM5, microSD en slot SPI1.
+- **Conectividad validada:** 5 UART RS-232 + `PORT_485` (`LPUART1`, pendiente de prueba física con USB-RS485), microSD, RTC DS3231.
+- **Sensores validados en HIL:** Thermo 42C (`COM5`), Met One BAM-1020 (`COM9`), Partisol 2025 (`COM9`, streaming).
+- **Hardware usado:** NUCLEO-H563ZI, adaptador USB-RS232 (`CH340` en `COM9`), microSD en slot SPI1.
 
 > El firmware está listo para pruebas continuas en laboratorio y campo. Los logs
 > a continuación capturan el comportamiento normal y los escenarios de fallo.
@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action debug-crash
 | :--- | :--- | :--- |
 | 1 | Arranque en RUN (HIL_AUTO_START=1) | `[BOOT] SD=1 ...` |
 | 2 | Muestreo continuo, sin escrituras intermedias | `[THERMO] queued port=P5 model=1 q=1..14` sin `written` |
-| 3 | Al llenar el lote (15 filas ≈ 15 min) | `[THERMO] written P5_TH42C.csv rows=15 bytes=735 total=15` |
+| 3 | Al llenar el lote (15 filas ≈ 15 min) | `[SECURITY] queued file=P5_TH42C.csv pending=15` / `[SECURITY] drained rows=15 files=1 bytes=735 total=15` |
 | 4 | Contador reinicia | Nuevas filas empiezan en `q=1` | 
 
 ### 3.2 Pausa y desmontaje
@@ -81,7 +81,7 @@ powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action debug-crash
 | Paso | Acción esperada | Log esperado |
 | :--- | :--- | :--- |
 | 1 | Pulso botón USER (RUN → PAUSE) | `[STATE] RUN -> PAUSE` |
-| 2 | Volcado inmediato de filas pendientes | `[THERMO] written P5_TH42C.csv rows=N bytes=X total=M` |
+| 2 | Volcado inmediato de filas pendientes | `[SECURITY] ForceFlushAllDrivers called for N drivers`<br>`[SECURITY] drained rows=N files=1 bytes=X total=T` |
 | 3 | Desmontaje seguro de la SD | `[SD] Safe to remove (unmounted)` (aprox. 10 ms después) |
 | 4 | Extraer la tarjeta físicamente | Sin corrupción; al reinsertar el firmware la detecta y vuelve a montar |
 
@@ -117,7 +117,7 @@ Fragmento típico:
 [   64.787] [THERMO] queued port=P5 model=1 q=1 line=...
 ...
 [  814.188] [THERMO] queued port=P5 model=1 q=15 line=2026-12-03 16:07:48,3.690,3.423,5.493,ppb,1.000
-[  814.330] [THERMO] written P5_TH42C.csv rows=15 bytes=735 total=15
+[  814.330] [SECURITY] queued file=P5_TH42C.csv pending=15 / [SECURITY] drained rows=15 files=1 bytes=735 total=15
 ```
 
 ### 4.2 Log de pausa (`hil_batch_pause.log`)
@@ -127,7 +127,8 @@ Fragmento típico:
 ```text
 [   25.193] [THERMO] queued port=P5 model=1 q=3 ...
 [   25.293] [STATE] RUN -> PAUSE
-[   25.371] [THERMO] written P5_TH42C.csv rows=3 bytes=147 total=18
+[   25.371] [SECURITY] ForceFlushAllDrivers called for 5 drivers
+[   25.380] [SECURITY] drained rows=3 files=1 bytes=147 total=18
 [   25.380] [SD] Safe to remove (unmounted)
 [   58.077] [STATE] PAUSE -> RUN (remount OK)
 ```
@@ -170,3 +171,22 @@ Fragmento típico:
 | `SD removed (pending=N)` | SD retirada en RUN | El firmware sigue intentando reintentos cada 5 s; si se reinserta, se reanuda. |
 | `SD not present (retry=N)` | SD ausente prolongadamente | El LED rojo se enciende; al reinsertar, se remounta automáticamente. |
 | `written ... rows=N` inesperado | Pausa manual o buffer lleno | Comprobar pulsaciones de USER y estado de LEDs. |
+
+
+---
+
+## 5. Simuladores Adicionales y Self-Tests Offline
+
+```powershell
+# BAM-1020 (self-test offline 8/8 y simulación serial en COM9)
+python ZProbe/BAM1020.py --self-test
+python ZProbe/BAM1020.py --port COM9 --baudrate 9600
+
+# Partisol 2025 (streaming RealTime cada 2 s)
+python ZProbe/Partisol.py --self-test
+python ZProbe/Partisol.py --port COM9 --baudrate 9600 --interval 2
+
+# Thermo / API con filtrado multi-drop (silencia IDs ajenos)
+python ZProbe/Thermo.py --id 43 --multi-drop --self-test
+python ZProbe/API.py --id 123 --multi-drop --self-test
+```

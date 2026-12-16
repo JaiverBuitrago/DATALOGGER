@@ -1,7 +1,7 @@
 #include "ThermoDriver.h"
 
+#include "data_security.h"
 #include "storage.h"
-#include "ff.h"
 #include "stm32h5xx_hal.h"
 
 #include <stdbool.h>
@@ -30,19 +30,12 @@
      (THERMO_AVERAGING_PERIOD_MS / THERMO_COMMAND_PERIOD_MS) : 1U)
 
 /*
- * Un fichero CSV por puerto y modelo (p. ej. P5_TH42C.csv). Cada puerto
- * acumula sus filas en RAM y las vuelca en un único f_open/f_write/f_close
- * al llenar su buffer o al pausar la adquisición.
- *
- * THERMO_CSV_BUFFER_ROWS = 15 equivale a ~15 minutos de muestreo (1 fila/min)
- * por sensor. Si la SD falta, al llenarse el buffer se dispara el auto-pause
- * para no seguir acumulando en RAM ni perder datos.
+ * Cada puerto genera su propio fichero CSV (p. ej. P5_TH42C.csv). El driver
+ * solo formatea la fila y la entrega a DataSecurity_EnqueueCsv(), que
+ * centraliza la cola RAM, el batching, la SD, los reintentos y las cabeceras.
  */
 #define THERMO_PORT_COUNT                     8U
-#define THERMO_CSV_BUFFER_ROWS               15U
 #define THERMO_CSV_LINE_SIZE                 96U
-#define THERMO_CSV_BUFFER_SIZE \
-    (THERMO_CSV_BUFFER_ROWS * THERMO_CSV_LINE_SIZE)
 
 /*
  * Las mediciones de un analizador multigas deben pertenecer
@@ -51,11 +44,6 @@
  * evitar combinar datos de ciclos diferentes.
  */
 #define THERMO_COLLECTION_WINDOW_MS       THERMO_COMMAND_PERIOD_MS
-
-#define THERMO_STORAGE_RETRY_MS            1000U
-#define THERMO_STORAGE_RECOVERY_MS         5000U
-#define THERMO_STORAGE_MAX_RETRIES            3U
-#define THERMO_STORAGE_PRESENCE_MS         5000U
 
 #define THERMO_GAS_NO_BIT                  (1U << 0)
 #define THERMO_GAS_NO2_BIT                 (1U << 1)
@@ -182,33 +170,16 @@ static ThermoAccumulator_t thermoAccumulators[THERMO_PORT_COUNT];
 static ThermoModelId_t thermoPortModel[THERMO_PORT_COUNT];
 static bool thermoPortActive[THERMO_PORT_COUNT];
 
+#define THERMO_TX_BUFFER_SIZE  8U
 
-/* =========================================================
- * Buffer de lote por puerto (texto CSV concatenado)
- * ========================================================= */
-
-typedef struct
-{
-    ThermoModelId_t model;
-    uint16_t length;
-    uint8_t rows;
-    char data[THERMO_CSV_BUFFER_SIZE];
-} ThermoCsvBuffer_t;
-
-static ThermoCsvBuffer_t thermoCsvBuffers[THERMO_PORT_COUNT];
+static bool    thermoPortCustomIdSet[THERMO_PORT_COUNT];
+static uint8_t thermoPortDeviceId[THERMO_PORT_COUNT];
+static uint8_t thermoPortTxBuffer[THERMO_PORT_COUNT][THERMO_TX_BUFFER_SIZE];
 
 
 /* =========================================================
- * Estado de Storage y diagnóstico
+ * Diagnóstico del driver
  * ========================================================= */
-
-static bool thermoHeaderReady[THERMO_PORT_COUNT];
-
-static bool thermoStorageRetryPending = false;
-static uint32_t thermoStorageLastAttempt = 0U;
-static uint32_t thermoStorageLastPresenceCheck = 0U;
-static bool thermoStorageAlarmActive = false;
-static uint8_t thermoStorageRetryCount = 0U;
 
 static ThermoDriver_Diagnostics_t thermoDiagnostics;
 
@@ -239,6 +210,8 @@ static void Thermo_AccumulateValidSet(
 
 static void Thermo_FlushAverages(uint32_t currentTick, bool force);
 
+static void Thermo_ExpireIncompleteSets(uint32_t currentTick);
+
 static void Thermo_ProcessMeasurement(
     uint8_t port,
     ThermoModelId_t model,
@@ -254,10 +227,6 @@ static bool Thermo_QueueCsvRow(
     const float *values,
     float validRatio
 );
-
-static bool Thermo_FlushBuffers(uint32_t currentTick, bool flushAll);
-
-static bool Thermo_EnsureCsvHeader(uint8_t port, ThermoModelId_t model);
 
 static bool Thermo_BuildFilename(
     uint8_t port,
@@ -871,26 +840,11 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
                 __enable_irq();
             }
         }
-        else if (thermoCsvBuffers[i].rows >= THERMO_CSV_BUFFER_ROWS)
-        {
-            /*
-             * Buffer del puerto lleno (se activará pausa automática en main):
-             * descartar este tramo que no cupo para no mezclar minutos.
-             */
-            primask = __get_PRIMASK();
-            __disable_irq();
-
-            acc->sum[0] = 0.0;
-            acc->sum[1] = 0.0;
-            acc->sum[2] = 0.0;
-            acc->validSampleCount = 0U;
-            acc->windowStartTick = 0U;
-
-            if (primask == 0U)
-            {
-                __enable_irq();
-            }
-        }
+        /*
+         * Si la fila no se pudo formatear, el acumulador se conserva para
+         * reintentar en el próximo Tick. DataSecurity es quien decide si la
+         * cola está llena y fuerza la pausa, no este driver.
+         */
     }
 }
 
@@ -1003,7 +957,7 @@ static bool Thermo_FormatRatio(
 
 
 /* =========================================================
- * Añadir una fila CSV al buffer de lote del puerto
+ * Formatear y encolar una fila CSV (la escribe DataSecurity)
  * ========================================================= */
 
 static bool Thermo_QueueCsvRow(
@@ -1013,9 +967,8 @@ static bool Thermo_QueueCsvRow(
     float validRatio
 )
 {
-    ThermoCsvBuffer_t *buffer;
-
     char line[THERMO_CSV_LINE_SIZE];
+    char filename[24];
     char timestampText[20];
     char formattedValues[3][20];
     char formattedRatio[12];
@@ -1026,14 +979,6 @@ static bool Thermo_QueueCsvRow(
         ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT) ||
         (values == NULL))
     {
-        return false;
-    }
-
-    buffer = &thermoCsvBuffers[port];
-
-    if (buffer->rows >= THERMO_CSV_BUFFER_ROWS)
-    {
-        thermoDiagnostics.queueOverflowCount++;
         return false;
     }
 
@@ -1095,26 +1040,19 @@ static bool Thermo_QueueCsvRow(
         return false;
     }
 
-    if (((uint32_t)buffer->length + (uint32_t)written) >
-        THERMO_CSV_BUFFER_SIZE)
+    if (!Thermo_BuildFilename(port, model, filename, sizeof(filename)))
     {
-        thermoDiagnostics.queueOverflowCount++;
+        thermoDiagnostics.formatErrorCount++;
         return false;
     }
 
-    memcpy(&buffer->data[buffer->length], line, (size_t)written);
-    buffer->length = (uint16_t)(buffer->length + (uint16_t)written);
-    buffer->rows++;
-    buffer->model = model;
+    /* Una sola capa de almacenamiento: cola RAM + SD en DataSecurity. */
+    DataSecurity_EnqueueCsv(filename, thermoModelInfo[model].csvHeader, line);
 
-    /* Nuevo ciclo de guardado: habilitar una nueva ronda de hasta 3 intentos */
-    thermoStorageRetryCount = 0U;
-    thermoStorageRetryPending = false;
-
-    printf("[THERMO] queued port=P%u model=%u q=%u line=%s",
+    printf("[THERMO] queued port=P%u model=%u file=%s line=%s",
            (unsigned int)(port + 1U),
            (unsigned int)model,
-           (unsigned int)buffer->rows,
+           filename,
            line);
 
     return true;
@@ -1503,6 +1441,31 @@ static const SensorCommand_t thermo49i_commands[] =
 };
 
 
+static const uint8_t *Thermo_GetTxData(
+    uint8_t port,
+    const SensorCommand_t *command,
+    uint16_t *outLength
+)
+{
+    if ((port >= THERMO_PORT_COUNT) ||
+        (!thermoPortCustomIdSet[port]) ||
+        (command == NULL) ||
+        (command->txData == NULL) ||
+        (command->txLength == 0U) ||
+        (command->txLength > THERMO_TX_BUFFER_SIZE) ||
+        (outLength == NULL))
+    {
+        return NULL;
+    }
+
+    memcpy(thermoPortTxBuffer[port], command->txData, command->txLength);
+    thermoPortTxBuffer[port][0] = (uint8_t)(thermoPortDeviceId[port] + 128U);
+    *outLength = command->txLength;
+
+    return thermoPortTxBuffer[port];
+}
+
+
 /* =========================================================
  * Descriptores independientes de los seis modelos
  * ========================================================= */
@@ -1521,7 +1484,9 @@ const SensorDriver_t Thermo43C_Driver =
     .commands = thermo43c_commands,
     .commandCount = (uint16_t)(
         sizeof(thermo43c_commands) / sizeof(thermo43c_commands[0])
-    )
+    ),
+    .ForceFlush = ThermoDriver_ForceFlush,
+    .GetTxData  = Thermo_GetTxData
 };
 
 const SensorDriver_t Thermo42C_Driver =
@@ -1532,7 +1497,9 @@ const SensorDriver_t Thermo42C_Driver =
     .commands = thermo42c_commands,
     .commandCount = (uint16_t)(
         sizeof(thermo42c_commands) / sizeof(thermo42c_commands[0])
-    )
+    ),
+    .ForceFlush = ThermoDriver_ForceFlush,
+    .GetTxData  = Thermo_GetTxData
 };
 
 const SensorDriver_t Thermo48C_Driver =
@@ -1543,7 +1510,9 @@ const SensorDriver_t Thermo48C_Driver =
     .commands = thermo48c_commands,
     .commandCount = (uint16_t)(
         sizeof(thermo48c_commands) / sizeof(thermo48c_commands[0])
-    )
+    ),
+    .ForceFlush = ThermoDriver_ForceFlush,
+    .GetTxData  = Thermo_GetTxData
 };
 
 const SensorDriver_t Thermo48I_Driver =
@@ -1554,7 +1523,9 @@ const SensorDriver_t Thermo48I_Driver =
     .commands = thermo48i_commands,
     .commandCount = (uint16_t)(
         sizeof(thermo48i_commands) / sizeof(thermo48i_commands[0])
-    )
+    ),
+    .ForceFlush = ThermoDriver_ForceFlush,
+    .GetTxData  = Thermo_GetTxData
 };
 
 const SensorDriver_t Thermo49C_Driver =
@@ -1565,7 +1536,9 @@ const SensorDriver_t Thermo49C_Driver =
     .commands = thermo49c_commands,
     .commandCount = (uint16_t)(
         sizeof(thermo49c_commands) / sizeof(thermo49c_commands[0])
-    )
+    ),
+    .ForceFlush = ThermoDriver_ForceFlush,
+    .GetTxData  = Thermo_GetTxData
 };
 
 const SensorDriver_t Thermo49I_Driver =
@@ -1576,7 +1549,9 @@ const SensorDriver_t Thermo49I_Driver =
     .commands = thermo49i_commands,
     .commandCount = (uint16_t)(
         sizeof(thermo49i_commands) / sizeof(thermo49i_commands[0])
-    )
+    ),
+    .ForceFlush = ThermoDriver_ForceFlush,
+    .GetTxData  = Thermo_GetTxData
 };
 
 
@@ -1594,17 +1569,24 @@ void ThermoDriver_Init(void)
 
     memset(thermoPortActive, 0, sizeof(thermoPortActive));
 
-    memset(thermoCsvBuffers, 0, sizeof(thermoCsvBuffers));
+    memset(thermoPortCustomIdSet, 0, sizeof(thermoPortCustomIdSet));
 
-    memset(thermoHeaderReady, 0, sizeof(thermoHeaderReady));
+    memset(thermoPortDeviceId, 0, sizeof(thermoPortDeviceId));
+
+    memset(thermoPortTxBuffer, 0, sizeof(thermoPortTxBuffer));
 
     memset(&thermoDiagnostics, 0, sizeof(thermoDiagnostics));
+}
 
-    thermoStorageRetryPending = false;
-    thermoStorageLastAttempt = 0U;
-    thermoStorageLastPresenceCheck = 0U;
-    thermoStorageAlarmActive = false;
-    thermoStorageRetryCount = 0U;
+void ThermoDriver_SetPortDeviceId(uint8_t port, uint8_t deviceId)
+{
+    if ((port >= THERMO_PORT_COUNT) || (deviceId > 127U))
+    {
+        return;
+    }
+
+    thermoPortDeviceId[port]    = deviceId;
+    thermoPortCustomIdSet[port] = true;
 }
 
 
@@ -1617,46 +1599,13 @@ void ThermoDriver_ForceFlush(void)
     Thermo_FlushAverages(HAL_GetTick(), true);
 }
 
-void ThermoDriver_InvalidateHeaders(void)
+void ThermoDriver_Tick(void)
 {
-    memset(thermoHeaderReady, 0, sizeof(thermoHeaderReady));
-}
+    uint32_t currentTick = HAL_GetTick();
 
-void ThermoDriver_ResetStorageRetry(void)
-{
-    thermoStorageRetryCount = 0U;
-    thermoStorageRetryPending = false;
-}
-
-bool ThermoDriver_IsQueueEmpty(void)
-{
-    for (uint8_t i = 0U; i < THERMO_PORT_COUNT; i++)
-    {
-        if (thermoCsvBuffers[i].rows > 0U)
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool ThermoDriver_IsQueueFull(void)
-{
-    for (uint8_t i = 0U; i < THERMO_PORT_COUNT; i++)
-    {
-        if (thermoCsvBuffers[i].rows >= THERMO_CSV_BUFFER_ROWS)
-        {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool ThermoDriver_HasStorageAlarm(void)
-{
-    return thermoStorageAlarmActive;
+    /* Cierra ventanas multigas incompletas y promedios de 60 s. */
+    Thermo_ExpireIncompleteSets(currentTick);
+    Thermo_FlushAverages(currentTick, false);
 }
 
 
@@ -1694,57 +1643,6 @@ static bool Thermo_BuildFilename(
 
 
 /* =========================================================
- * Crear/verificar cabecera CSV
- * ========================================================= */
-
-static bool Thermo_EnsureCsvHeader(uint8_t port, ThermoModelId_t model)
-{
-    DWORD fileSize = 0U;
-
-    Storage_Status_t status;
-
-    char filename[24];
-    const char *header;
-
-    if (!Thermo_BuildFilename(port, model, filename, sizeof(filename)))
-    {
-        return false;
-    }
-
-    if (thermoHeaderReady[port])
-    {
-        return true;
-    }
-
-    header = thermoModelInfo[model].csvHeader;
-
-    status = Storage_FileSize(filename, &fileSize);
-
-    if ((status == STORAGE_OK) && (fileSize > 0U))
-    {
-        thermoHeaderReady[port] = true;
-        return true;
-    }
-
-    status = Storage_WriteFile(
-        filename,
-        header,
-        (UINT)strlen(header)
-    );
-
-    if (status != STORAGE_OK)
-    {
-        thermoDiagnostics.storageErrorCount++;
-        return false;
-    }
-
-    thermoHeaderReady[port] = true;
-
-    return true;
-}
-
-
-/* =========================================================
  * Vencimiento de conjuntos multigas incompletos
  * ========================================================= */
 
@@ -1771,239 +1669,6 @@ static void Thermo_ExpireIncompleteSets(uint32_t currentTick)
             set->firstMeasurementTick = 0U;
         }
     }
-}
-
-
-/* =========================================================
- * Volcado en lote por puerto
- * ========================================================= */
-
-static bool Thermo_FlushPortBuffer(
-    uint8_t port,
-    uint32_t currentTick,
-    bool flushAll
-)
-{
-    ThermoCsvBuffer_t *buffer = &thermoCsvBuffers[port];
-    ThermoModelId_t model = buffer->model;
-
-    Storage_Status_t status;
-
-    char filename[24];
-
-    uint16_t rows;
-    uint16_t bytes;
-
-    if ((port >= THERMO_PORT_COUNT) ||
-        ((uint32_t)model >= (uint32_t)THERMO_MODEL_COUNT))
-    {
-        return true;
-    }
-
-    if (buffer->rows == 0U)
-    {
-        return true;
-    }
-
-    /*
-     * En RUN solo se vuelca al llenarse el buffer del puerto. Al pausar
-     * (flushAll) se vuelca siempre. Si hay alarma de SD se reintenta aunque
-     * el buffer no esté lleno, para drenar en cuanto vuelva la tarjeta.
-     */
-    if (!flushAll &&
-        !thermoStorageAlarmActive &&
-        (buffer->rows < THERMO_CSV_BUFFER_ROWS))
-    {
-        return true;
-    }
-
-    if (!Thermo_BuildFilename(port, model, filename, sizeof(filename)))
-    {
-        thermoDiagnostics.formatErrorCount++;
-        return false;
-    }
-
-    /* 1. Presencia física de la SD antes de abrir el fichero */
-    if (!Storage_IsCardPresent())
-    {
-        thermoDiagnostics.storageErrorCount++;
-        thermoStorageAlarmActive = true;
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        thermoStorageRetryCount++;
-        ThermoDriver_InvalidateHeaders();
-        printf("[THERMO] SD not present (retry=%u)\r\n",
-               (unsigned int)thermoStorageRetryCount);
-        return false;
-    }
-
-    /* 2. Cabecera del CSV (se crea una sola vez por montaje y puerto) */
-    if (!Thermo_EnsureCsvHeader(port, model))
-    {
-        thermoDiagnostics.storageErrorCount++;
-        thermoStorageAlarmActive = true;
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        thermoStorageRetryCount++;
-        ThermoDriver_InvalidateHeaders();
-        (void)Storage_Remount();
-        printf("[THERMO] header err port=P%u (retry=%u)\r\n",
-               (unsigned int)(port + 1U),
-               (unsigned int)thermoStorageRetryCount);
-        return false;
-    }
-
-    /* 3. Una sola apertura/escritura/cierre para todo el lote del puerto */
-    status = Storage_AppendFile(filename, buffer->data, (UINT)buffer->length);
-
-    if (status != STORAGE_OK)
-    {
-        thermoDiagnostics.storageErrorCount++;
-        thermoStorageAlarmActive = true;
-        thermoStorageLastAttempt = currentTick;
-        thermoStorageRetryPending = true;
-        thermoStorageRetryCount++;
-        ThermoDriver_InvalidateHeaders();
-        (void)Storage_Remount();
-        printf("[THERMO] write err=%d port=P%u (retry=%u)\r\n",
-               (int)status,
-               (unsigned int)(port + 1U),
-               (unsigned int)thermoStorageRetryCount);
-        return false;
-    }
-
-    rows  = buffer->rows;
-    bytes = buffer->length;
-
-    buffer->rows   = 0U;
-    buffer->length = 0U;
-
-    thermoStorageRetryPending = false;
-    thermoStorageAlarmActive = false;
-    thermoStorageRetryCount = 0U;
-
-    thermoDiagnostics.recordsWritten += rows;
-    printf("[THERMO] written %s rows=%u bytes=%u total=%lu\r\n",
-           filename,
-           (unsigned int)rows,
-           (unsigned int)bytes,
-           (unsigned long)thermoDiagnostics.recordsWritten);
-
-    return true;
-}
-
-
-static bool Thermo_FlushBuffers(uint32_t currentTick, bool flushAll)
-{
-    for (uint8_t i = 0U; i < (uint8_t)THERMO_PORT_COUNT; i++)
-    {
-        if (thermoCsvBuffers[i].rows == 0U)
-        {
-            continue;
-        }
-
-        if (!Thermo_FlushPortBuffer(i, currentTick, flushAll))
-        {
-            /* Mismo fallo de SD para todos los puertos: no insistir ahora */
-            return false;
-        }
-    }
-
-    return true;
-}
-
-
-
-/* =========================================================
- * Servicio público de escritura CSV
- * ========================================================= */
-
-void ThermoDriver_StorageProcess(bool flushAll)
-{
-    uint32_t currentTick = HAL_GetTick();
-    uint16_t totalRows = 0U;
-    bool anyFull = false;
-
-    Thermo_ExpireIncompleteSets(currentTick);
-
-    Thermo_FlushAverages(currentTick, false);
-
-    for (uint8_t i = 0U; i < (uint8_t)THERMO_PORT_COUNT; i++)
-    {
-        totalRows = (uint16_t)(totalRows + thermoCsvBuffers[i].rows);
-
-        if (thermoCsvBuffers[i].rows >= THERMO_CSV_BUFFER_ROWS)
-        {
-            anyFull = true;
-        }
-    }
-
-    if (totalRows == 0U)
-    {
-        return;
-    }
-
-    /*
-     * Watchdog de extracción en caliente: comprueba la tarjeta (CMD58) sin
-     * escribir nada, para no perder la detección inmediata al retirar la SD.
-     */
-    if (!flushAll && !thermoStorageAlarmActive &&
-        ((uint32_t)(currentTick - thermoStorageLastPresenceCheck) >=
-         THERMO_STORAGE_PRESENCE_MS))
-    {
-        thermoStorageLastPresenceCheck = currentTick;
-
-        if (!Storage_IsCardPresent())
-        {
-            thermoStorageAlarmActive = true;
-            thermoStorageRetryCount = THERMO_STORAGE_MAX_RETRIES;
-            thermoStorageLastAttempt = currentTick;
-            thermoStorageRetryPending = true;
-            ThermoDriver_InvalidateHeaders();
-            printf("[THERMO] SD removed (pending=%u)\r\n",
-                   (unsigned int)totalRows);
-        }
-    }
-
-    /*
-     * En RUN no se escribe cada fila: cada puerto acumula hasta llenar su
-     * buffer (THERMO_CSV_BUFFER_ROWS). Al pausar (flushAll=true) se vuelca
-     * todo lo pendiente de inmediato. Si ya hay alarma se sigue reintentando
-     * aunque ningún buffer esté lleno, para drenar en cuanto vuelva la SD.
-     */
-    if (!flushAll && !thermoStorageAlarmActive && !anyFull)
-    {
-        return;
-    }
-
-    /* Si agotó los 3 reintentos rápidos, sondear recuperación lenta cada 5 s */
-    if (thermoStorageRetryCount >= THERMO_STORAGE_MAX_RETRIES)
-    {
-        if ((uint32_t)(currentTick - thermoStorageLastAttempt) <
-            THERMO_STORAGE_RECOVERY_MS)
-        {
-            return;
-        }
-
-        thermoStorageLastAttempt = currentTick;
-
-        if (!Storage_IsCardPresent())
-        {
-            return;
-        }
-
-        ThermoDriver_ResetStorageRetry();
-        ThermoDriver_InvalidateHeaders();
-    }
-
-    if (thermoStorageRetryPending &&
-        ((uint32_t)(currentTick - thermoStorageLastAttempt) <
-         THERMO_STORAGE_RETRY_MS))
-    {
-        return;
-    }
-
-    (void)Thermo_FlushBuffers(currentTick, flushAll);
 }
 
 

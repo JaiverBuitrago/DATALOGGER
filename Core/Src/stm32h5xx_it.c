@@ -407,5 +407,13 @@ void UART9_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
+void LPUART1_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&hlpuart1);
+}
 
+void GPDMA1_Channel7_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&handle_GPDMA1_Channel7);
+}
 /* USER CODE END 1 */

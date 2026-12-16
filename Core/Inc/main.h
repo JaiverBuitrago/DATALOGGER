@@ -56,7 +56,8 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-
+extern UART_HandleTypeDef hlpuart1;
+extern DMA_HandleTypeDef handle_GPDMA1_Channel7;
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
@@ -120,7 +121,8 @@ void Error_Handler(void);
 #define ARD_D0_RX_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
-
+#define RS485_DE_Pin GPIO_PIN_12
+#define RS485_DE_GPIO_Port GPIOF
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus
