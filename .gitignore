@@ -6,3 +6,6 @@ __pycache__/
 hil_*.log
 ZProbe/thermo_sim.log
 ZProbe/thermo_sim.log.err
+
+# Scrum planning
+.scrum/

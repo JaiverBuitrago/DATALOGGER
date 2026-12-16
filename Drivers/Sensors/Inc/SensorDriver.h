@@ -1,8 +1,8 @@
 #ifndef SENSOR_DRIVER_H
 #define SENSOR_DRIVER_H
 
+#include <stdbool.h>
 #include <stdint.h>
-
 
 /* =========================================================
  * Modalidades de recepción
@@ -18,9 +18,7 @@ typedef enum
 
     /* Carácter de terminación */
     SENSOR_RX_TERMINATOR
-
 } SensorRxMode_t;
-
 
 /* =========================================================
  * Configuración de comandos
@@ -41,6 +39,7 @@ typedef struct
     /* Tiempo máximo de espera de respuesta.
      * 0 deshabilita este timeout.
      */
+
     uint32_t timeoutMs;
 
 
@@ -52,6 +51,7 @@ typedef struct
     /* Procesamiento de respuesta.
      * port = índice 0-based del puerto UART que recibió la respuesta.
      */
+
     void (*ProcessResponse)(
         uint8_t port,
         const uint8_t *data,
@@ -73,10 +73,17 @@ typedef struct
      * Actualmente debe permanecer en 0.
      * 0 = detección UART IDLE por hardware.
      */
+
     uint16_t idleTimeoutMs;
 
-} SensorCommand_t;
+    /* Recepción continua (streaming): si está en 1, el puerto permanece
+     * recibiendo constantemente sin necesidad de enviar un comando de
+     * solicitud. El DMA se rearma automáticamente tras cada recepción.
+     * Útil para sensores que envían datos constantemente (ej. Partisol). */
 
+    uint8_t continuous_rx;
+
+} SensorCommand_t;
 
 /* =========================================================
  * Driver de sensor
@@ -96,7 +103,20 @@ typedef struct
     const SensorCommand_t *commands;
     uint16_t commandCount;
 
+    /* Hook opcional: vaciar promedios parciales (al pausar).
+     * DataSecurity lo invoca una única vez por driver registrado
+     * para cerrar promedios parciales sin conocer internos. */
+    void (*ForceFlush)(void);
+
+    /* Hook opcional: indica si el comando está habilitado para el puerto.
+     * Si es NULL, todos los comandos están habilitados. */
+    bool (*IsCommandEnabled)(uint8_t port, uint16_t commandIndex);
+
+    /* Hook opcional: notifica timeout o error de comunicación desde el bucle
+     * principal (nunca desde ISR). Si es NULL, no se notifica. */
+    void (*OnCommandError)(uint8_t port, uint16_t commandIndex, uint8_t errorType);
+
 } SensorDriver_t;
 
 
-#endif
+#endif /* SENSOR_DRIVER_H */

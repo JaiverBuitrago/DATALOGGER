@@ -148,7 +148,7 @@ typedef struct
 
 /* Pool RX global: bloques A y B */
 
-static uint8_t rxMemory[MAX_TOTAL_RX_MEMORY];
+static uint8_t rxMemory[MAX_TOTAL_RX_MEMORY] __attribute__((aligned(4)));
 
 /* Pool de estructuras runtime */
 
@@ -558,6 +558,31 @@ bool PortManager_RegisterPort(
  * Reanudación inmediata tras pausa (con guardia anti-spam)
  * ========================================================= */
 
+static bool PortManager_IsCommandEnabled(
+    const PortContainer_t *port,
+    uint16_t commandIndex
+)
+{
+    if ((port == NULL) || (port->driver == NULL))
+    {
+        return false;
+    }
+
+    if (port->driver->IsCommandEnabled != NULL)
+    {
+        for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+        {
+            if (port == &ports[i])
+            {
+                return port->driver->IsCommandEnabled(i, commandIndex);
+            }
+        }
+        return false;
+    }
+
+    return true;
+}
+
 void PortManager_OnResume(void)
 {
     uint32_t now = HAL_GetTick();
@@ -583,7 +608,7 @@ void PortManager_OnResume(void)
 
         for (uint16_t c = 0U; c < port->commandCount; c++)
         {
-            port->commands[c].pending = true;
+            port->commands[c].pending = PortManager_IsCommandEnabled(port, c);
         }
     }
 }
@@ -659,9 +684,25 @@ static void PortManager_UpdatePending(
     {
         CommandRuntime_t *command = &port->commands[i];
 
-
-        if (command->pending)
+        if (!PortManager_IsCommandEnabled(port, i))
         {
+            command->pending = false;
+            continue;
+        }
+
+        if ((command->pending) || (command->config == NULL))
+        {
+            continue;
+        }
+
+
+        /* Comandos con recepción continua (streaming) siempre están
+         * pendientes para mantener el DMA de recepción activo. */
+
+        if (command->config->continuous_rx)
+        {
+            command->pending = true;
+
             continue;
         }
 
@@ -692,6 +733,12 @@ static void PortManager_SelectCommand(
     {
         if (port->commands[i].pending)
         {
+            if (!PortManager_IsCommandEnabled(port, i))
+            {
+                port->commands[i].pending = false;
+                continue;
+            }
+
             port->currentCommand = i;
 
             port->state = PORT_TX;
@@ -749,6 +796,18 @@ static void PortManager_StartCommand(
     }
 
 
+    /* Para modo continuo (streaming): si el DMA ya está activo, no hacer
+     * nada (ya fue rearmeado en el callback de recepción). El puerto
+     * permanece recibiendo constantemente. */
+
+    if (config->continuous_rx && port->rxDmaActive)
+    {
+        port->state = PORT_WAIT_RX;
+
+        return;
+    }
+
+
     /* =====================================================
      * Preparar recepción Ping-Pong y transmisión
      * ===================================================== */
@@ -791,6 +850,23 @@ static void PortManager_StartCommand(
 
 
     /* =====================================================
+     * Limpiar RDR y flags residuales antes de armar DMA
+     * ===================================================== */
+
+    if (!config->continuous_rx)
+    {
+        __HAL_UART_FLUSH_DRREGISTER(port->huart);
+        __HAL_UART_CLEAR_FLAG(
+            port->huart,
+            UART_CLEAR_OREF |
+            UART_CLEAR_FEF  |
+            UART_CLEAR_NEF  |
+            UART_CLEAR_PEF  |
+            UART_CLEAR_IDLEF
+        );
+    }
+
+    /* =====================================================
      * Iniciar recepción DMA antes de transmitir
      * ===================================================== */
 
@@ -828,6 +904,25 @@ static void PortManager_StartCommand(
 
 
     /* =====================================================
+     * Para modo continuo (streaming): no enviar comando de solicitud,
+     * solo mantener RX DMA activo. El puerto permanece recibiendo
+     * constantemente sin depender de un comando TX.
+     * ===================================================== */
+
+    if (config->continuous_rx)
+    {
+        port->txActive = false;
+        port->txComplete = true;
+
+        port->responseStartTick = HAL_GetTick();
+
+        port->state = PORT_WAIT_RX;
+
+        return;
+    }
+
+
+    /* =====================================================
      * Iniciar transmisión no bloqueante por interrupción
      * ===================================================== */
 
@@ -853,10 +948,6 @@ static void PortManager_StartCommand(
         return;
     }
 
-
-    /* =====================================================
-     * Iniciar timeout de respuesta
-     * ===================================================== */
 
     port->responseStartTick = HAL_GetTick();
 
@@ -973,13 +1064,24 @@ static void PortManager_ReleaseCommand(
 )
 {
     uint16_t commandIndex = port->currentCommand;
+    CommandRuntime_t *command = NULL;
 
 
     if (commandIndex < port->commandCount)
     {
-        CommandRuntime_t *command = &port->commands[commandIndex];
+        command = &port->commands[commandIndex];
 
-        command->pending = false;
+        /* Para modo continuo (streaming): mantener pendiente si tiene config
+         * válida para permitir el rearme en el siguiente ciclo desde IDLE. */
+
+        if ((command->config != NULL) && command->config->continuous_rx)
+        {
+            command->pending = true;
+        }
+        else
+        {
+            command->pending = false;
+        }
 
         command->lastExecution = HAL_GetTick();
     }
@@ -1132,6 +1234,71 @@ static void PortManager_ProcessPort(
 
         case PORT_DATA_READY:
 
+            commandIndex = port->currentCommand;
+
+            if ((commandIndex < port->commandCount) &&
+                (port->commands[commandIndex].config != NULL) &&
+                (port->commands[commandIndex].config->continuous_rx))
+            {
+                runtime = &port->commands[commandIndex];
+                config  = runtime->config;
+
+                /* En modo continuo solo abortar TX si siguiera activa;
+                 * no abortar RX DMA porque ya fue rearmado en el callback. */
+
+                if (port->txActive)
+                {
+                    if (HAL_UART_AbortTransmit_IT(port->huart) == HAL_OK)
+                    {
+                        port->txActive = false;
+                    }
+                    else
+                    {
+                        port->uartErrorCode = HAL_UART_GetError(port->huart);
+                        break;
+                    }
+                }
+
+                /* Esperar si el buffer anterior aún no fue consumido */
+
+                if (port->processPending)
+                {
+                    break;
+                }
+
+                if ((config->ProcessResponse != NULL) &&
+                    (port->receivedLength > 0U))
+                {
+                    /* En modo continuo, RxEventCallback ya alternó
+                     * activeRxBuffer al siguiente buffer para el DMA. */
+                    port->readyRxBuffer = (port->activeRxBuffer == runtime->rxBufferA)
+                        ? runtime->rxBufferB
+                        : runtime->rxBufferA;
+
+                    port->readyLength    = port->receivedLength;
+                    port->readyCallback  = config->ProcessResponse;
+                    port->processPending = true;
+                }
+
+                /* Mantener currentCommand y rxDmaActive en PORT_WAIT_RX */
+
+                port->receivedLength = 0U;
+                port->scanOffset     = 0U;
+                port->txComplete     = false;
+                port->rxComplete     = false;
+                port->rxError        = false;
+                port->rxBufferFull   = false;
+                port->uartErrorCode  = HAL_UART_ERROR_NONE;
+                port->rxDmaActive    = true;
+                port->state          = PORT_WAIT_RX;
+                runtime->pending     = false;
+                port->responseStartTick = HAL_GetTick();
+                runtime->lastExecution  = port->responseStartTick;
+
+                break;
+            }
+
+
             /* Asegurar que DMA y TX hayan finalizado */
 
             if (!PortManager_AbortTransaction(port))
@@ -1148,8 +1315,6 @@ static void PortManager_ProcessPort(
             }
 
 
-            commandIndex = port->currentCommand;
-
             if (commandIndex < port->commandCount)
             {
                 runtime = &port->commands[commandIndex];
@@ -1157,7 +1322,8 @@ static void PortManager_ProcessPort(
                 config = runtime->config;
 
 
-                if ((config->ProcessResponse != NULL) &&
+                if ((config != NULL) &&
+                    (config->ProcessResponse != NULL) &&
                     (port->receivedLength > 0U))
                 {
                     port->readyRxBuffer  = port->activeRxBuffer;
@@ -1175,14 +1341,6 @@ static void PortManager_ProcessPort(
 
             /* Liberar UART inmediatamente antes de ejecutar el parser */
 
-            if (port == &ports[PORT_5])
-            {
-                printf("[PORT%u] RX cmd=%u len=%u\r\n",
-                       (unsigned int)(port - &ports[0]) + 1U,
-                       (unsigned int)port->currentCommand,
-                       (unsigned int)port->receivedLength);
-            }
-
             PortManager_ReleaseCommand(port);
 
             break;
@@ -1199,11 +1357,13 @@ static void PortManager_ProcessPort(
                 break;
             }
 
-            if (port == &ports[PORT_5])
+            if ((port->driver != NULL) && (port->driver->OnCommandError != NULL))
             {
-                printf("[PORT%u] TIMEOUT cmd=%u\r\n",
-                       (unsigned int)(port - &ports[0]) + 1U,
-                       (unsigned int)port->currentCommand);
+                port->driver->OnCommandError(
+                    (uint8_t)(port - &ports[0]),
+                    port->currentCommand,
+                    (uint8_t)port->state
+                );
             }
 
             PortManager_ReleaseCommand(port);
@@ -1222,12 +1382,13 @@ static void PortManager_ProcessPort(
                 break;
             }
 
-            if (port == &ports[PORT_5])
+            if ((port->driver != NULL) && (port->driver->OnCommandError != NULL))
             {
-                printf("[PORT%u] ERROR cmd=%u err=0x%08lX\r\n",
-                       (unsigned int)(port - &ports[0]) + 1U,
-                       (unsigned int)port->currentCommand,
-                       (unsigned long)port->uartErrorCode);
+                port->driver->OnCommandError(
+                    (uint8_t)(port - &ports[0]),
+                    port->currentCommand,
+                    (uint8_t)port->state
+                );
             }
 
             PortManager_ReleaseCommand(port);
@@ -1416,6 +1577,36 @@ void HAL_UARTEx_RxEventCallback(
         port->receivedLength = Size;
 
         port->rxComplete = true;
+
+        /* Para modo continuo (streaming): rearmar RX DMA inmediatamente
+         * para seguir recibiendo la siguiente línea sin depender de un
+         * nuevo comando de solicitud. */
+
+        if (config->continuous_rx)
+        {
+            runtime->useBufferB = !runtime->useBufferB;
+
+            port->activeRxBuffer = runtime->useBufferB
+                ? runtime->rxBufferB
+                : runtime->rxBufferA;
+
+            status = HAL_UARTEx_ReceiveToIdle_DMA(
+                huart,
+                port->activeRxBuffer,
+                config->maxResponseSize
+            );
+
+            if (status == HAL_OK)
+            {
+                port->rxDmaActive = true;
+            }
+            else
+            {
+                port->uartErrorCode = HAL_UART_GetError(huart);
+
+                port->rxError = true;
+            }
+        }
 
         return;
     }

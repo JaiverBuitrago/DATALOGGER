@@ -558,7 +558,7 @@ void DataSecurity_Process(bool flushAll)
  * entrante (main detectará la cola llena y pasará a PAUSE).
  * ------------------------------------------------------- */
 
-void DataSecurity_EnqueueCsv(const char *filename, const char *header,
+bool DataSecurity_EnqueueCsv(const char *filename, const char *header,
                              const char *line)
 {
     uint16_t insertIdx;
@@ -566,7 +566,7 @@ void DataSecurity_EnqueueCsv(const char *filename, const char *header,
 
     if ((filename == NULL) || (header == NULL) || (line == NULL))
     {
-        return;
+        return false;
     }
 
     /* Detectar llena y forzar pausa */
@@ -578,7 +578,7 @@ void DataSecurity_EnqueueCsv(const char *filename, const char *header,
                (unsigned int)DATA_SECURITY_QUEUE_CAPACITY);
 
         DataSecurity_ForceFlushAllDrivers();
-        return; /* se descarta la fila entrante; el resto se conserva */
+        return false; /* se descarta la fila entrante; el resto se conserva */
     }
 
     /* Insertar al final del buffer circular */
@@ -601,6 +601,8 @@ void DataSecurity_EnqueueCsv(const char *filename, const char *header,
     printf("[SECURITY] queued file=%s pending=%u\r\n",
            row->filename,
            (unsigned int)dataSecurityQueue.count);
+
+    return true;
 }
 
 /* =========================================================

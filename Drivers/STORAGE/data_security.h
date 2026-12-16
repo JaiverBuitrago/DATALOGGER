@@ -67,11 +67,11 @@ DataSecurity_Status_t DataSecurity_GetStatus(void);
 
 /* -------------------------------------------------------
  * Enqueue: el driver le pasa una línea ya formateada.
- * Si la cola está llena, activa la alarma de almacenamiento,
- * fuerza el cierre de promedios parciales de todos los drivers
- * y descarta la fila entrante (main pasará a PAUSE).
+ * Devuelve true si la fila se encoló correctamente; false si
+ * algún puntero es NULL o la cola está llena (tras activar la
+ * alarma y llamar a ForceFlushAllDrivers()).
  * ------------------------------------------------------- */
-void DataSecurity_EnqueueCsv(
+bool DataSecurity_EnqueueCsv(
     const char *filename,
     const char *header,
     const char *line

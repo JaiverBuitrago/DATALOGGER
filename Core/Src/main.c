@@ -29,6 +29,10 @@
 #include "LoopbackTestDriver.h"
 #include "storage.h"
 #include "ThermoDriver.h"
+#include "APIDriver.h"
+#include "PartisolDriver.h"
+#include "BAM1020Driver.h"
+#include "data_security.h"
 #include "ff.h"
 #include "rtc_service.h"
 /* USER CODE END Includes */
@@ -72,11 +76,12 @@ DMA_HandleTypeDef handle_GPDMA1_Channel2;
 
 /* USER CODE BEGIN PV */
 volatile uint8_t sd_dma_done = 0;
-static bool sdReady = false;
 /* Estado de control de adquisición por botón */
 #if HIL_AUTO_START
-static volatile bool acquisitionActive = false;
+static bool sdReady = true;
+static volatile bool acquisitionActive = true;
 #else
+static bool sdReady = false;
 static volatile bool acquisitionActive = false;
 #endif
 static volatile uint32_t lastButtonPressTick = 0U;
@@ -91,11 +96,11 @@ typedef struct
 
 static const PortConfiguration_t portConfiguration[] =
 {
-    {PORT_1, false, NULL},
-    {PORT_2, false, NULL},
-    {PORT_3, false, NULL},
-    {PORT_4, false, NULL},
-    {PORT_5, true,  &Thermo42C_Driver}
+    {PORT_1, true, &API400A_Driver},
+    {PORT_2, true, &API100A_Driver},
+    {PORT_3, true, &Thermo42C_Driver},
+    {PORT_4, true, &Thermo48C_Driver},
+    {PORT_5, true, &BAM1020_Driver}   /* BAM-1020 (reemplazo de dispositivo en este puerto) */
 };
 /* USER CODE END PV */
 
@@ -249,6 +254,18 @@ int main(void)
 
   ThermoDriver_Init();
 
+  /* Initialize BAM1020 Driver */
+
+  BAM1020Driver_Init();
+
+  /* Initialize API Driver */
+
+  APIDriver_Init();
+
+  /* Initialize DataSecurity (cola CSV + SD) */
+
+  DataSecurity_Init();
+
   /* Initialize PortManager */
 
   PortManager_Init();
@@ -275,6 +292,8 @@ int main(void)
       {
           Error_Handler();
       }
+
+      DataSecurity_RegisterDriverRef(portConfiguration[i].driver);
   }
   /* USER CODE END 2 */
 
@@ -291,6 +310,7 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  setvbuf(stdout, NULL, _IONBF, 0);
   printf("[BOOT] SD=%d RTC_Valid=%d\r\n", sdReady ? 1 : 0, RTC_Service_IsTimeValid() ? 1 : 0);
   bool lastAcquisitionState = acquisitionActive;
   UpdateSystemStatusLeds(lastAcquisitionState, sdReady);
@@ -307,7 +327,7 @@ int main(void)
         if (currentAcquisitionState)
         {
             /* Transición PAUSA -> ACTIVO: remontar solo si estaba desmontada o en error */
-            if (!sdReady || sdSafeToRemove || ThermoDriver_HasStorageAlarm())
+            if (!sdReady || sdSafeToRemove || DataSecurity_HasStorageAlarm())
             {
                 Storage_Status_t remountStatus = Storage_Remount();
 
@@ -323,15 +343,13 @@ int main(void)
                 {
                     sdReady = true;
                     sdSafeToRemove = false;
-                    ThermoDriver_InvalidateHeaders();
-                    ThermoDriver_ResetStorageRetry();
+                    DataSecurity_InvalidateHeaderCache();
                     PortManager_OnResume();
                     printf("[STATE] PAUSE -> RUN (remount OK)\r\n");
                 }
             }
             else
             {
-                ThermoDriver_ResetStorageRetry();
                 PortManager_OnResume();
                 printf("[STATE] PAUSE -> RUN\r\n");
             }
@@ -340,7 +358,7 @@ int main(void)
         {
             /* Transición ACTIVO -> PAUSA: abortar UART activas y guardar promedio parcial */
             PortManager_OnPause();
-            ThermoDriver_ForceFlush();
+            DataSecurity_ForceFlushAllDrivers();
             printf("[STATE] RUN -> PAUSE\r\n");
         }
 
@@ -353,24 +371,31 @@ int main(void)
     }
 
 
-    ThermoDriver_StorageProcess(!currentAcquisitionState);
+    ThermoDriver_Tick();
+    APIDriver_Tick();
+    BAM1020Driver_Tick();
+
+    /* En RUN (flushAll == false) se acumula y se escribe por lotes;
+       en PAUSE (flushAll == true) se vacía toda la cola de inmediato. */
+    DataSecurity_Process(!currentAcquisitionState);
 
     /* Forzar pausa automática solo si la cola sigue llena tras intentar guardar */
-    if (acquisitionActive && ThermoDriver_IsQueueFull())
+    if (acquisitionActive && DataSecurity_IsQueueFull())
     {
         acquisitionActive = false;
         printf("[SD] Auto-pause (queue full)\r\n");
     }
 
     /* Desmontar limpiamente cuando entra en pausa y se vacía la cola */
-    if (!currentAcquisitionState && sdReady && !sdSafeToRemove && ThermoDriver_IsQueueEmpty())
+    if (!currentAcquisitionState && sdReady && !sdSafeToRemove && DataSecurity_IsQueueEmpty())
     {
         Storage_DeInit();
+        DataSecurity_InvalidateHeaderCache();
         sdSafeToRemove = true;
         printf("[SD] Safe to remove (unmounted)\r\n");
     }
 
-    if (!sdReady || ThermoDriver_HasStorageAlarm())
+    if (!sdReady || DataSecurity_HasStorageAlarm())
     {
         BSP_LED_On(LED_RED);
     }
