@@ -1,4 +1,5 @@
 #include "PortManager.h"
+#include "UsbTransport.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -9,6 +10,7 @@
 #define PORT_NO_COMMAND                   0xFFFFU
 #define PORT_MANAGER_RESUME_COOLDOWN_MS   2000U
 #define PORT_MANAGER_RS485_TURNAROUND_MS  30U
+#define USB_RX_IDLE_GAP_MS                20U
 
 
 /* =========================================================
@@ -36,7 +38,8 @@ static UART_HandleTypeDef * const portUarts[TOTAL_PORTS] =
     &huart9,
     &hlpuart1,
     &hlpuart1,
-    &hlpuart1
+    &hlpuart1,
+    NULL
 };
 
 
@@ -77,10 +80,27 @@ typedef struct
 
 
 /* =========================================================
+ * Abstracción de transporte por puerto (UART / USB CDC)
+ * ========================================================= */
+
+typedef struct PortContainer PortContainer_t;
+
+typedef struct
+{
+    bool (*Init)(PortContainer_t *port, const SensorDriver_t *driver, bool sharesUart);
+    void (*StartTx)(PortContainer_t *port, const SensorCommand_t *config, const uint8_t *txData, uint16_t txLength);
+    bool (*ArmRx)(PortContainer_t *port, const SensorCommand_t *config, bool flushBeforeArm);
+    void (*Poll)(PortContainer_t *port, uint32_t currentTime);
+    bool (*Abort)(PortContainer_t *port);
+
+} PortTransportOps_t;
+
+
+/* =========================================================
  * Información interna de cada puerto
  * ========================================================= */
 
-typedef struct
+struct PortContainer
 {
     UART_HandleTypeDef *huart;
 
@@ -138,6 +158,7 @@ typedef struct
     /* Temporización */
 
     uint32_t responseStartTick;
+    uint32_t lastUsbRxByteTick;
 
 
     /* Máquina de estados */
@@ -145,15 +166,17 @@ typedef struct
     volatile PortState_t state;
 
 
-    /* Transporte físico (RS232 / RS485 Half-Duplex / RX-only) */
+    /* Transporte físico (RS232 / RS485 Half-Duplex / RX-only / USB CDC) */
 
     PortTransportMode_t transportMode;
+
+    const PortTransportOps_t *transportOps;
 
     GPIO_TypeDef *dePort;
 
     uint16_t dePin;
 
-} PortContainer_t;
+};
 
 
 /* =========================================================
@@ -258,6 +281,80 @@ static HAL_StatusTypeDef PortManager_ArmRxDma(
     bool flushBeforeArm
 );
 
+static bool UartTransport_Init(
+    PortContainer_t *port,
+    const SensorDriver_t *driver,
+    bool sharesUart
+);
+
+static void UartTransport_StartTx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    const uint8_t *txData,
+    uint16_t txLength
+);
+
+static bool UartTransport_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+);
+
+static void UartTransport_Poll(
+    PortContainer_t *port,
+    uint32_t currentTime
+);
+
+static bool UartTransport_Abort(
+    PortContainer_t *port
+);
+
+static bool UsbPort_Init(
+    PortContainer_t *port,
+    const SensorDriver_t *driver,
+    bool sharesUart
+);
+
+static void UsbPort_StartTx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    const uint8_t *txData,
+    uint16_t txLength
+);
+
+static bool UsbPort_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+);
+
+static void UsbPort_Poll(
+    PortContainer_t *port,
+    uint32_t currentTime
+);
+
+static bool UsbPort_Abort(
+    PortContainer_t *port
+);
+
+static const PortTransportOps_t s_uartTransportOps =
+{
+    .Init    = UartTransport_Init,
+    .StartTx = UartTransport_StartTx,
+    .ArmRx   = UartTransport_ArmRx,
+    .Poll    = UartTransport_Poll,
+    .Abort   = UartTransport_Abort
+};
+
+static const PortTransportOps_t s_usbTransportOps =
+{
+    .Init    = UsbPort_Init,
+    .StartTx = UsbPort_StartTx,
+    .ArmRx   = UsbPort_ArmRx,
+    .Poll    = UsbPort_Poll,
+    .Abort   = UsbPort_Abort
+};
+
 
 /* =========================================================
  * Helpers de bus físico
@@ -358,6 +455,14 @@ void PortManager_ConfigureTransport(
         return;
     }
 
+    if (mode == PORT_MODE_USB_CDC)
+    {
+        ports[port].transportMode = mode;
+        ports[port].dePort        = NULL;
+        ports[port].dePin         = 0U;
+        return;
+    }
+
     ports[port].transportMode = mode;
     ports[port].dePort        = dePort;
     ports[port].dePin         = dePin;
@@ -442,6 +547,484 @@ static HAL_StatusTypeDef PortManager_ArmRxDma(
 
 
 /* =========================================================
+ * Implementación de transporte UART (RS232 / RS485)
+ * ========================================================= */
+
+static bool UartTransport_Init(
+    PortContainer_t *port,
+    const SensorDriver_t *driver,
+    bool sharesUart
+)
+{
+    UART_HandleTypeDef *huart;
+    PhysicalBusState_t *bus;
+
+    if ((port == NULL) || (port->huart == NULL) || (driver == NULL))
+    {
+        return false;
+    }
+
+    huart = port->huart;
+
+    if (!sharesUart)
+    {
+        huart->Init.BaudRate   = driver->baudRate;
+        huart->Init.WordLength = driver->wordLength;
+        huart->Init.StopBits   = driver->stopBits;
+        huart->Init.Parity     = driver->parity;
+
+        if (HAL_UART_Init(huart) != HAL_OK)
+        {
+            return false;
+        }
+
+        if (HAL_UARTEx_DisableFifoMode(huart) != HAL_OK)
+        {
+            return false;
+        }
+    }
+
+    bus = PortManager_GetOrCreatePhysicalBus(huart);
+
+    if (bus == NULL)
+    {
+        return false;
+    }
+
+    if (sharesUart)
+    {
+        bus->isShared = true;
+    }
+
+    return true;
+}
+
+static bool UartTransport_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+)
+{
+    if (PortManager_ArmRxDma(port, config, flushBeforeArm) != HAL_OK)
+    {
+        if ((port != NULL) && (port->huart != NULL))
+        {
+            port->uartErrorCode = HAL_UART_GetError(port->huart);
+        }
+        return false;
+    }
+
+    return true;
+}
+
+static void UartTransport_StartTx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    const uint8_t *txData,
+    uint16_t txLength
+)
+{
+    HAL_StatusTypeDef status;
+
+    /* RS485 Half-Duplex (GPIO DE): transmitir primero con DE=1,
+     * y en HAL_UART_TxCpltCallback bajar DE=0, limpiar RDR/flags
+     * y armar RX DMA. */
+
+    if ((port->transportMode == PORT_MODE_RS485_GPIO_DE) &&
+        (!config->continuous_rx) &&
+        (txLength > 0U))
+    {
+        port->txActive = true;
+
+        PortManager_SetRs485De(port, true);
+
+        status = HAL_UART_Transmit_IT(
+            port->huart,
+            (uint8_t *)txData,
+            txLength
+        );
+
+        if (status != HAL_OK)
+        {
+            PortManager_SetRs485De(port, false);
+            port->txActive      = false;
+            port->uartErrorCode = HAL_UART_GetError(port->huart);
+            port->rxError       = true;
+            port->state         = PORT_ERROR;
+            return;
+        }
+
+        port->responseStartTick = HAL_GetTick();
+        port->state             = PORT_WAIT_RX;
+        return;
+    }
+
+    /* RS232 / RS485 RX-only / streaming: asegurar DE=0 y
+     * armar recepción DMA antes de transmitir (si aplica). */
+
+    PortManager_SetRs485De(port, false);
+
+    if (!UartTransport_ArmRx(port, config, !config->continuous_rx))
+    {
+        port->rxError = true;
+        port->state   = PORT_ERROR;
+        return;
+    }
+
+    port->rxDmaActive = true;
+
+    /* Para modo continuo (streaming) o RS485 RX-only: no enviar
+     * comando de solicitud (p. ej. partisol_dummy_tx), solo
+     * mantener RX DMA activo con DE=0. */
+
+    if (config->continuous_rx ||
+        (port->transportMode == PORT_MODE_RS485_RX_ONLY))
+    {
+        port->txActive          = false;
+        port->txComplete        = true;
+        port->responseStartTick = HAL_GetTick();
+        port->state             = PORT_WAIT_RX;
+        return;
+    }
+
+    /* Iniciar transmisión no bloqueante por interrupción */
+
+    port->txActive = true;
+
+    status = HAL_UART_Transmit_IT(
+        port->huart,
+        (uint8_t *)txData,
+        txLength
+    );
+
+    if (status != HAL_OK)
+    {
+        port->txActive      = false;
+        port->uartErrorCode = HAL_UART_GetError(port->huart);
+        port->rxError       = true;
+        port->state         = PORT_ERROR;
+        return;
+    }
+
+    port->responseStartTick = HAL_GetTick();
+    port->state             = PORT_WAIT_RX;
+}
+
+static void UartTransport_Poll(
+    PortContainer_t *port,
+    uint32_t currentTime
+)
+{
+    (void)port;
+    (void)currentTime;
+}
+
+static bool UartTransport_Abort(
+    PortContainer_t *port
+)
+{
+    HAL_StatusTypeDef status;
+
+    if ((port == NULL) || (port->huart == NULL))
+    {
+        return false;
+    }
+
+    if (port->txActive)
+    {
+        status = HAL_UART_AbortTransmit_IT(port->huart);
+
+        if (status == HAL_OK)
+        {
+            port->txActive = false;
+        }
+        else
+        {
+            port->uartErrorCode = HAL_UART_GetError(port->huart);
+            return false;
+        }
+    }
+
+    if (port->rxDmaActive)
+    {
+        status = HAL_UART_AbortReceive(port->huart);
+
+        if (status == HAL_OK)
+        {
+            port->rxDmaActive = false;
+        }
+        else
+        {
+            port->uartErrorCode = HAL_UART_GetError(port->huart);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+/* =========================================================
+ * Implementación de transporte USB CDC-ACM
+ * ========================================================= */
+
+static bool UsbPort_Init(
+    PortContainer_t *port,
+    const SensorDriver_t *driver,
+    bool sharesUart
+)
+{
+    uint32_t wordLength = 8U;
+    uint32_t stopBits   = 0U;
+    uint32_t parity     = 0U;
+
+    (void)port;
+    (void)sharesUart;
+
+    if (driver == NULL)
+    {
+        return false;
+    }
+
+    if (driver->wordLength == UART_WORDLENGTH_7B)
+    {
+        wordLength = 7U;
+    }
+    else
+    {
+        wordLength = 8U;
+    }
+
+    if (driver->stopBits == UART_STOPBITS_2)
+    {
+        stopBits = 2U;
+    }
+    else if (driver->stopBits == UART_STOPBITS_1_5)
+    {
+        stopBits = 1U;
+    }
+    else
+    {
+        stopBits = 0U;
+    }
+
+    if (driver->parity == UART_PARITY_ODD)
+    {
+        parity = 1U;
+    }
+    else if (driver->parity == UART_PARITY_EVEN)
+    {
+        parity = 2U;
+    }
+    else
+    {
+        parity = 0U;
+    }
+
+    UsbTransport_ConfigureLine(driver->baudRate, wordLength, stopBits, parity);
+
+    return true;
+}
+
+static bool UsbPort_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+)
+{
+    uint32_t now;
+
+    (void)config;
+    (void)flushBeforeArm;
+
+    if (port == NULL)
+    {
+        return false;
+    }
+
+    now = HAL_GetTick();
+
+    port->receivedLength    = 0U;
+    port->scanOffset        = 0U;
+    port->rxComplete        = false;
+    port->rxError           = false;
+    port->rxBufferFull      = false;
+    port->rxDmaActive       = true;
+    port->responseStartTick = now;
+    port->lastUsbRxByteTick = now;
+
+    return true;
+}
+
+static void UsbPort_StartTx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    const uint8_t *txData,
+    uint16_t txLength
+)
+{
+    if (!UsbTransport_IsConnected())
+    {
+        port->rxError = true;
+        port->state   = PORT_ERROR;
+        return;
+    }
+
+    if (!config->continuous_rx)
+    {
+        UsbTransport_FlushRx();
+    }
+
+    (void)UsbPort_ArmRx(port, config, !config->continuous_rx);
+
+    if (config->continuous_rx)
+    {
+        port->txActive   = false;
+        port->txComplete = true;
+        port->state      = PORT_WAIT_RX;
+        return;
+    }
+
+    if (!UsbTransport_WriteAsync(txData, txLength))
+    {
+        port->txActive    = false;
+        port->rxDmaActive = false;
+        port->rxError     = true;
+        port->state       = PORT_ERROR;
+        return;
+    }
+
+    port->txActive = true;
+    port->state    = PORT_WAIT_RX;
+}
+
+static void UsbPort_Poll(
+    PortContainer_t *port,
+    uint32_t currentTime
+)
+{
+    UsbTransport_Process();
+
+    if (port == NULL)
+    {
+        return;
+    }
+
+    if (UsbTransport_ConsumeLinkError())
+    {
+        if ((port->state == PORT_WAIT_RX) || port->txActive)
+        {
+            port->txActive = false;
+            port->rxError  = true;
+            port->state    = PORT_ERROR;
+            return;
+        }
+    }
+
+    if (port->txActive)
+    {
+        bool txErr = false;
+
+        if (UsbTransport_PollTxDone(&txErr))
+        {
+            port->txActive = false;
+
+            if (txErr)
+            {
+                port->rxError = true;
+                port->state   = PORT_ERROR;
+                return;
+            }
+
+            port->txComplete        = true;
+            port->responseStartTick = currentTime;
+            port->lastUsbRxByteTick = currentTime;
+        }
+    }
+
+    if ((port->state == PORT_WAIT_RX) && (!port->txActive))
+    {
+        uint16_t commandIndex = port->currentCommand;
+        const SensorCommand_t *config;
+        uint16_t targetLimit;
+
+        if (commandIndex >= port->commandCount)
+        {
+            return;
+        }
+
+        config = port->commands[commandIndex].config;
+
+        if ((config == NULL) || (port->activeRxBuffer == NULL))
+        {
+            return;
+        }
+
+        targetLimit = (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+            ? config->responseLength
+            : config->maxResponseSize;
+
+        if (port->receivedLength < targetLimit)
+        {
+            uint16_t space = (uint16_t)(targetLimit - port->receivedLength);
+            uint16_t popped = UsbTransport_PopRx(
+                &port->activeRxBuffer[port->receivedLength],
+                space
+            );
+
+            if (popped > 0U)
+            {
+                port->receivedLength   = (uint16_t)(port->receivedLength + popped);
+                port->lastUsbRxByteTick = currentTime;
+            }
+        }
+
+        if (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+        {
+            if (port->receivedLength >= config->responseLength)
+            {
+                port->receivedLength = config->responseLength;
+                port->rxDmaActive    = false;
+                port->rxComplete     = true;
+            }
+        }
+        else if (config->rxMode == SENSOR_RX_TERMINATOR)
+        {
+            if (port->receivedLength >= config->maxResponseSize)
+            {
+                port->rxBufferFull = true;
+            }
+        }
+        else if (config->rxMode == SENSOR_RX_IDLE)
+        {
+            if ((port->receivedLength > 0U) &&
+                ((port->receivedLength >= config->maxResponseSize) ||
+                 ((uint32_t)(currentTime - port->lastUsbRxByteTick) >= USB_RX_IDLE_GAP_MS)))
+            {
+                port->rxDmaActive = false;
+                port->rxComplete  = true;
+            }
+        }
+    }
+}
+
+static bool UsbPort_Abort(
+    PortContainer_t *port
+)
+{
+    UsbTransport_Abort();
+
+    if (port != NULL)
+    {
+        port->txActive    = false;
+        port->rxDmaActive = false;
+    }
+
+    return true;
+}
+
+
+/* =========================================================
  * Registro de puertos
  * ========================================================= */
 
@@ -478,10 +1061,12 @@ bool PortManager_RegisterPort(
 
     huart = portUarts[index];
 
+    bool isUsb = (ports[index].transportMode == PORT_MODE_USB_CDC);
 
-    /* Validar argumentos y configuración UART del driver */
 
-    if ((huart == NULL) ||
+    /* Validar argumentos y configuración UART/USB del driver */
+
+    if ((!isUsb && (huart == NULL)) ||
         (driver == NULL) ||
         (driver->commands == NULL) ||
         (driver->commandCount == 0U) ||
@@ -519,46 +1104,49 @@ bool PortManager_RegisterPort(
 
     bool sharesUart = false;
 
-    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    if (!isUsb)
     {
-        if ((i != (uint8_t)index) &&
-            (ports[i].state != PORT_OFF) &&
-            (ports[i].huart == huart))
+        for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
         {
-            bool existingContinuousRx = false;
-
-            if (ports[i].driver != NULL)
+            if ((i != (uint8_t)index) &&
+                (ports[i].state != PORT_OFF) &&
+                (ports[i].huart == huart))
             {
-                for (uint16_t c = 0U; c < ports[i].driver->commandCount; c++)
+                bool existingContinuousRx = false;
+
+                if (ports[i].driver != NULL)
                 {
-                    if (ports[i].driver->commands[c].continuous_rx != 0U)
+                    for (uint16_t c = 0U; c < ports[i].driver->commandCount; c++)
                     {
-                        existingContinuousRx = true;
-                        break;
+                        if (ports[i].driver->commands[c].continuous_rx != 0U)
+                        {
+                            existingContinuousRx = true;
+                            break;
+                        }
                     }
                 }
-            }
 
-            if ((ports[index].transportMode != PORT_MODE_RS485_GPIO_DE) ||
-                (ports[i].transportMode != PORT_MODE_RS485_GPIO_DE) ||
-                (ports[i].driver == NULL) ||
-                (ports[i].driver->baudRate != driver->baudRate) ||
-                (ports[i].driver->wordLength != driver->wordLength) ||
-                (ports[i].driver->stopBits != driver->stopBits) ||
-                (ports[i].driver->parity != driver->parity) ||
-                newUsesContinuousRx ||
-                existingContinuousRx ||
-                (driver->family == NULL) ||
-                (ports[i].driver->family == NULL) ||
-                (strcmp(driver->family, "Partisol") == 0) ||
-                (strcmp(driver->family, "BAM1020") == 0) ||
-                (strcmp(ports[i].driver->family, "Partisol") == 0) ||
-                (strcmp(ports[i].driver->family, "BAM1020") == 0))
-            {
-                return false;
-            }
+                if ((ports[index].transportMode != PORT_MODE_RS485_GPIO_DE) ||
+                    (ports[i].transportMode != PORT_MODE_RS485_GPIO_DE) ||
+                    (ports[i].driver == NULL) ||
+                    (ports[i].driver->baudRate != driver->baudRate) ||
+                    (ports[i].driver->wordLength != driver->wordLength) ||
+                    (ports[i].driver->stopBits != driver->stopBits) ||
+                    (ports[i].driver->parity != driver->parity) ||
+                    newUsesContinuousRx ||
+                    existingContinuousRx ||
+                    (driver->family == NULL) ||
+                    (ports[i].driver->family == NULL) ||
+                    (strcmp(driver->family, "Partisol") == 0) ||
+                    (strcmp(driver->family, "BAM1020") == 0) ||
+                    (strcmp(ports[i].driver->family, "Partisol") == 0) ||
+                    (strcmp(ports[i].driver->family, "BAM1020") == 0))
+                {
+                    return false;
+                }
 
-            sharesUart = true;
+                sharesUart = true;
+            }
         }
     }
 
@@ -673,38 +1261,17 @@ bool PortManager_RegisterPort(
 
 
     /* =====================================================
-     * Reconfigurar periférico UART según el driver
-     * (si comparte UART ya inicializada, mantener config)
+     * Inicializar transporte físico (UART o USB CDC)
      * ===================================================== */
 
-    if (!sharesUart)
+    ports[index].huart        = huart;
+    ports[index].transportOps = isUsb ? &s_usbTransportOps : &s_uartTransportOps;
+
+    if (!ports[index].transportOps->Init(&ports[index], driver, sharesUart))
     {
-        huart->Init.BaudRate   = driver->baudRate;
-        huart->Init.WordLength = driver->wordLength;
-        huart->Init.StopBits   = driver->stopBits;
-        huart->Init.Parity     = driver->parity;
-
-        if (HAL_UART_Init(huart) != HAL_OK)
-        {
-            return false;
-        }
-
-        if (HAL_UARTEx_DisableFifoMode(huart) != HAL_OK)
-        {
-            return false;
-        }
-    }
-
-    PhysicalBusState_t *bus = PortManager_GetOrCreatePhysicalBus(huart);
-
-    if (bus == NULL)
-    {
+        ports[index].huart        = NULL;
+        ports[index].transportOps = NULL;
         return false;
-    }
-
-    if (sharesUart)
-    {
-        bus->isShared = true;
     }
 
 
@@ -800,6 +1367,8 @@ bool PortManager_RegisterPort(
     ports[index].processPending = false;
 
     ports[index].responseStartTick = 0U;
+
+    ports[index].lastUsbRxByteTick = 0U;
 
     ports[index].currentCommand = PORT_NO_COMMAND;
 
@@ -1071,8 +1640,6 @@ static void PortManager_StartCommand(
     PortContainer_t *port
 )
 {
-    HAL_StatusTypeDef status;
-
     CommandRuntime_t *runtime;
 
     const SensorCommand_t *config;
@@ -1100,7 +1667,9 @@ static void PortManager_StartCommand(
 
     if ((config == NULL) ||
         (runtime->rxBufferA == NULL) ||
-        (runtime->rxBufferB == NULL))
+        (runtime->rxBufferB == NULL) ||
+        (port->transportOps == NULL) ||
+        (port->transportOps->StartTx == NULL))
     {
         port->state = PORT_ERROR;
 
@@ -1108,9 +1677,8 @@ static void PortManager_StartCommand(
     }
 
 
-    /* Para modo continuo (streaming): si el DMA ya está activo, no hacer
-     * nada (ya fue rearmeado en el callback de recepción). El puerto
-     * permanece recibiendo constantemente. */
+    /* Para modo continuo (streaming): si la recepción ya está activa, no hacer
+     * nada (ya fue rearmada en el callback de recepción o en DATA_READY). */
 
     if (config->continuous_rx && port->rxDmaActive)
     {
@@ -1168,129 +1736,7 @@ static void PortManager_StartCommand(
         }
     }
 
-
-    /* =====================================================
-     * RS485 Half-Duplex (GPIO DE): transmitir primero con DE=1,
-     * y en HAL_UART_TxCpltCallback bajar DE=0, limpiar RDR/flags
-     * y armar RX DMA.
-     * ===================================================== */
-
-    if ((port->transportMode == PORT_MODE_RS485_GPIO_DE) &&
-        (!config->continuous_rx) &&
-        (txLength > 0U))
-    {
-        port->txActive = true;
-
-        PortManager_SetRs485De(port, true);
-
-        status = HAL_UART_Transmit_IT(
-            port->huart,
-            (uint8_t *)txData,
-            txLength
-        );
-
-        if (status != HAL_OK)
-        {
-            PortManager_SetRs485De(port, false);
-
-            port->txActive = false;
-
-            port->uartErrorCode = HAL_UART_GetError(port->huart);
-
-            port->rxError = true;
-
-            port->state = PORT_ERROR;
-
-            return;
-        }
-
-        port->responseStartTick = HAL_GetTick();
-
-        port->state = PORT_WAIT_RX;
-
-        return;
-    }
-
-
-    /* =====================================================
-     * RS232 / RS485 RX-only / streaming: asegurar DE=0 y
-     * armar recepción DMA antes de transmitir (si aplica).
-     * ===================================================== */
-
-    PortManager_SetRs485De(port, false);
-
-    status = PortManager_ArmRxDma(
-        port,
-        config,
-        !config->continuous_rx
-    );
-
-
-    if (status != HAL_OK)
-    {
-        port->uartErrorCode = HAL_UART_GetError(port->huart);
-
-        port->rxError = true;
-
-        port->state = PORT_ERROR;
-
-        return;
-    }
-
-
-    port->rxDmaActive = true;
-
-
-    /* =====================================================
-     * Para modo continuo (streaming) o RS485 RX-only: no enviar
-     * comando de solicitud (p. ej. partisol_dummy_tx), solo
-     * mantener RX DMA activo con DE=0.
-     * ===================================================== */
-
-    if (config->continuous_rx ||
-        (port->transportMode == PORT_MODE_RS485_RX_ONLY))
-    {
-        port->txActive = false;
-        port->txComplete = true;
-
-        port->responseStartTick = HAL_GetTick();
-
-        port->state = PORT_WAIT_RX;
-
-        return;
-    }
-
-
-    /* =====================================================
-     * Iniciar transmisión no bloqueante por interrupción
-     * ===================================================== */
-
-    port->txActive = true;
-
-    status = HAL_UART_Transmit_IT(
-        port->huart,
-        (uint8_t *)txData,
-        txLength
-    );
-
-
-    if (status != HAL_OK)
-    {
-        port->txActive = false;
-
-        port->uartErrorCode = HAL_UART_GetError(port->huart);
-
-        port->rxError = true;
-
-        port->state = PORT_ERROR;
-
-        return;
-    }
-
-
-    port->responseStartTick = HAL_GetTick();
-
-    port->state = PORT_WAIT_RX;
+    port->transportOps->StartTx(port, config, txData, txLength);
 }
 
 
@@ -1355,42 +1801,12 @@ static bool PortManager_AbortTransaction(
     PortContainer_t *port
 )
 {
-    HAL_StatusTypeDef status;
-
     PortManager_SetRs485De(port, false);
 
-
-    if (port->txActive)
+    if ((port->transportOps != NULL) && (port->transportOps->Abort != NULL))
     {
-        status = HAL_UART_AbortTransmit_IT(port->huart);
-
-        if (status == HAL_OK)
-        {
-            port->txActive = false;
-        }
-        else
-        {
-            port->uartErrorCode = HAL_UART_GetError(port->huart);
-            return false;
-        }
+        return port->transportOps->Abort(port);
     }
-
-
-    if (port->rxDmaActive)
-    {
-        status = HAL_UART_AbortReceive(port->huart);
-
-        if (status == HAL_OK)
-        {
-            port->rxDmaActive = false;
-        }
-        else
-        {
-            port->uartErrorCode = HAL_UART_GetError(port->huart);
-            return false;
-        }
-    }
-
 
     return true;
 }
@@ -1601,14 +2017,24 @@ static void PortManager_ProcessPort(
 
                 if (port->txActive)
                 {
-                    if (HAL_UART_AbortTransmit_IT(port->huart) == HAL_OK)
+                    if (port->transportMode == PORT_MODE_USB_CDC)
                     {
-                        port->txActive = false;
+                        if (!PortManager_AbortTransaction(port))
+                        {
+                            break;
+                        }
                     }
-                    else
+                    else if (port->huart != NULL)
                     {
-                        port->uartErrorCode = HAL_UART_GetError(port->huart);
-                        break;
+                        if (HAL_UART_AbortTransmit_IT(port->huart) == HAL_OK)
+                        {
+                            port->txActive = false;
+                        }
+                        else
+                        {
+                            port->uartErrorCode = HAL_UART_GetError(port->huart);
+                            break;
+                        }
                     }
                 }
 
@@ -1616,6 +2042,35 @@ static void PortManager_ProcessPort(
 
                 if (port->processPending)
                 {
+                    break;
+                }
+
+                if (port->transportMode == PORT_MODE_USB_CDC)
+                {
+                    if ((config->ProcessResponse != NULL) &&
+                        (port->receivedLength > 0U))
+                    {
+                        port->readyRxBuffer  = port->activeRxBuffer;
+                        port->readyLength    = port->receivedLength;
+                        port->readyCallback  = config->ProcessResponse;
+                        port->processPending = true;
+                    }
+
+                    runtime->useBufferB  = !runtime->useBufferB;
+                    port->activeRxBuffer = runtime->useBufferB
+                        ? runtime->rxBufferB
+                        : runtime->rxBufferA;
+
+                    if ((port->transportOps != NULL) && (port->transportOps->ArmRx != NULL))
+                    {
+                        (void)port->transportOps->ArmRx(port, config, false);
+                    }
+
+                    port->txComplete        = false;
+                    port->uartErrorCode     = HAL_UART_ERROR_NONE;
+                    port->state             = PORT_WAIT_RX;
+                    runtime->pending        = false;
+                    runtime->lastExecution  = port->responseStartTick;
                     break;
                 }
 
@@ -2154,6 +2609,14 @@ void PortManager_Process(void)
         /* Actualizar planificación */
 
         PortManager_UpdatePending(port, currentTime);
+
+
+        /* Sondeo de transporte (p. ej. USB CDC) */
+
+        if ((port->transportOps != NULL) && (port->transportOps->Poll != NULL))
+        {
+            port->transportOps->Poll(port, currentTime);
+        }
 
 
         /* Ejecutar máquina de estados */

@@ -32,7 +32,7 @@ longitud y el índice de puerto. El driver se encarga de parsear, validar y acum
 | **Carga esperada** | 5–6 sensores UART simultáneos, 1–3 comandos cada uno, periodo 1 s…60 s. |
 | **Loop principal** | Polling puro de flags (`while(1) { revisar flags; }`); sin `WFI` todavía. |
 | **Memoria RX** | 6144 bytes totales (`MAX_TOTAL_RX_MEMORY`), compartidos por todos los puertos. |
-| **Comandos totales** | `MAX_COMMANDS_TOTAL = 40`; límite global de comandos registrados (`TOTAL_PORTS = 8`). |
+| **Comandos totales** | `MAX_COMMANDS_TOTAL = 40`; límite global de comandos registrados (`TOTAL_PORTS = 9`). |
 
 ### Memoria RX
 
@@ -218,3 +218,13 @@ typedef enum {
   - `PORT_MODE_RS485_RX_ONLY`: mantiene `DE=0` fijo y omite transmisiones (uso para streaming como `Partisol2025_Driver`).
 - **Bus compartido (`PORT_485`, `PORT_485_2`, `PORT_485_3`):** `PortManager` arbitra el acceso a `hlpuart1` con guarda de turnaround de `30 ms`, excluyendo drivers sin direccionamiento (`Partisol`, `BAM1020`) o `continuous_rx`.
 - **Hooks opcionales en `SensorDriver_t`:** `IsCommandEnabled`, `OnCommandError` y `GetTxData` (`NULL`-safe para todos los drivers).
+
+---
+
+## 6. Soporte USB Host CDC-ACM (`PORT_USB`)
+
+- **Puerto lógico y capacidad:** `PORT_USB` (índice `8`, `TOTAL_PORTS = 9`).
+- **Periférico y reloj:** `USB_DRD_FS` en modo Host Full-Speed (`PA11` DM / `PA12` DP) alimentado por `HSI48` con calibración automática `CRS` (`RCC_CRS_SYNC_SOURCE_USB`).
+- **Pila USBX:** Azure RTOS USBX en modo cooperativo `UX_STANDALONE`, encapsulado en `UsbTransport` (`UsbTransport_Init()`, `UsbTransport_Process()`).
+- **Abstracción de transporte (`PortTransportOps_t`):** `PortManager` selecciona `s_uartTransportOps` para puertos UART/RS-485 o `s_usbTransportOps` para `PORT_USB` configurado con `PortManager_ConfigureTransport(PORT_USB, PORT_MODE_USB_CDC, NULL, 0U)`.
+- **Almacenamiento CSV:** Cuando `PORT_USB` está activo con un driver en `portConfiguration[]`, sus filas se encolan en `DataSecurity` bajo el fichero `P9_<MODELO>.csv` (p. ej. `P9_TH42C.csv`).

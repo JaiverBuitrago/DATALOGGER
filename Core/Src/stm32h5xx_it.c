@@ -416,4 +416,9 @@ void GPDMA1_Channel7_IRQHandler(void)
 {
   HAL_DMA_IRQHandler(&handle_GPDMA1_Channel7);
 }
+
+void USB_DRD_FS_IRQHandler(void)
+{
+  HAL_HCD_IRQHandler(&hhcd_USB_DRD_FS);
+}
 /* USER CODE END 1 */

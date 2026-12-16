@@ -11,7 +11,7 @@
  * Configuración general
  * ========================================================= */
 
-#define TOTAL_PORTS             8U
+#define TOTAL_PORTS             9U
 
 /* Memoria RX total:
  * Incluye los dos bloques A/B de todos los puertos.
@@ -39,7 +39,8 @@ typedef enum
     PORT_5,
     PORT_485,
     PORT_485_2,
-    PORT_485_3
+    PORT_485_3,
+    PORT_USB
 
 } PortIndex_t;
 
@@ -47,7 +48,8 @@ typedef enum
 {
     PORT_MODE_RS232 = 0,
     PORT_MODE_RS485_GPIO_DE,
-    PORT_MODE_RS485_RX_ONLY
+    PORT_MODE_RS485_RX_ONLY,
+    PORT_MODE_USB_CDC
 
 } PortTransportMode_t;
 

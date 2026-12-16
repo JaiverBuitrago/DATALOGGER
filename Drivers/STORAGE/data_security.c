@@ -64,7 +64,7 @@ static DataSecurity_Queue_t dataSecurityQueue;
  * Referencias a drivers registrados (para ForceFlush deduplicado).
  * ------------------------------------------------------- */
 
-#define MAX_DRIVER_REFS  8U
+#define MAX_DRIVER_REFS  9U /* >= TOTAL_PORTS (9) */
 
 typedef struct
 {

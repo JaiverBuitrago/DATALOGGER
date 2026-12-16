@@ -35,6 +35,8 @@
 #include "data_security.h"
 #include "ff.h"
 #include "rtc_service.h"
+#include "ux_api.h"
+#include "UsbTransport.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -46,6 +48,7 @@
 /* USER CODE BEGIN PD */
 #define BUTTON_DEBOUNCE_MS    200U
 #define HIL_AUTO_START        1
+#define USBX_BYTE_POOL_SIZE   (16U * 1024U)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -77,6 +80,8 @@ DMA_HandleTypeDef handle_GPDMA1_Channel2;
 /* USER CODE BEGIN PV */
 UART_HandleTypeDef hlpuart1;
 DMA_HandleTypeDef handle_GPDMA1_Channel7;
+HCD_HandleTypeDef hhcd_USB_DRD_FS;
+static uint8_t ux_byte_pool_buffer[USBX_BYTE_POOL_SIZE] __attribute__((aligned(4)));
 volatile uint8_t sd_dma_done = 0;
 /* Estado de control de adquisición por botón */
 #if HIL_AUTO_START
@@ -103,7 +108,8 @@ static const PortConfiguration_t portConfiguration[] =
     {PORT_3, true, &Thermo42C_Driver},
     {PORT_4, true, &Partisol2025_Driver},
     {PORT_5, true, &BAM1020_Driver},
-    {PORT_485, false, NULL}                 /* Referencia RS-485: {PORT_485, true, &Thermo48C_Driver} */
+    {PORT_485, false, NULL},                 /* Referencia RS-485: {PORT_485, true, &Thermo48C_Driver} */
+    {PORT_USB, false, NULL}                  /* Referencia USB Host CDC: {PORT_USB, true, &Thermo42C_Driver} */
 };
 /* USER CODE END PV */
 
@@ -122,6 +128,8 @@ static void MX_SPI1_Init(void);
 static void MX_I2C1_Init(void);
 /* USER CODE BEGIN PFP */
 static void MX_LPUART1_Init(void);
+static void MX_USB_Clock_Init(void);
+static void MX_USB_HCD_Init(void);
 static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk);
 /* USER CODE END PFP */
 
@@ -198,7 +206,7 @@ int main(void)
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
+  MX_USB_Clock_Init();
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -215,6 +223,11 @@ int main(void)
 
   /* USER CODE BEGIN 2 */
   MX_LPUART1_Init();
+  MX_USB_HCD_Init();
+  if (ux_system_initialize(ux_byte_pool_buffer, USBX_BYTE_POOL_SIZE, UX_NULL, 0U) != UX_SUCCESS)
+  {
+    Error_Handler();
+  }
 
   /* Initialize leds */
   BSP_LED_Init(LED_GREEN);
@@ -279,6 +292,11 @@ int main(void)
 
   PortManager_Init();
 
+  if (!UsbTransport_Init())
+  {
+      Error_Handler();
+  }
+
   PortManager_ConfigureTransport(
       PORT_485,
       PORT_MODE_RS485_GPIO_DE,
@@ -286,7 +304,16 @@ int main(void)
       RS485_DE_Pin
   );
 
+  PortManager_ConfigureTransport(
+      PORT_USB,
+      PORT_MODE_USB_CDC,
+      NULL,
+      0U
+  );
+
   /* Register configured active ports */
+
+  bool usbPortActive = false;
 
   for (uint8_t i = 0U;
        i < (sizeof(portConfiguration) / sizeof(portConfiguration[0]));
@@ -307,6 +334,11 @@ int main(void)
               portConfiguration[i].driver))
       {
           Error_Handler();
+      }
+
+      if (portConfiguration[i].port == PORT_USB)
+      {
+          usbPortActive = true;
       }
 
       DataSecurity_RegisterDriverRef(portConfiguration[i].driver);
@@ -384,6 +416,11 @@ int main(void)
     if (currentAcquisitionState && sdReady)
     {
          PortManager_Process();
+    }
+
+    if (usbPortActive && !(currentAcquisitionState && sdReady))
+    {
+        UsbTransport_Process();
     }
 
 
@@ -1000,6 +1037,71 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+static void MX_USB_Clock_Init(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInitStruct = {0};
+  RCC_CRSInitTypeDef CRS_InitStruct = {0};
+
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI48;
+  RCC_OscInitStruct.HSI48State = RCC_HSI48_ON;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  PeriphClkInitStruct.PeriphClockSelection = RCC_PERIPHCLK_USB;
+  PeriphClkInitStruct.UsbClockSelection = RCC_USBCLKSOURCE_HSI48;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  __HAL_RCC_CRS_CLK_ENABLE();
+  CRS_InitStruct.Prescaler = RCC_CRS_SYNC_DIV1;
+  CRS_InitStruct.Source = RCC_CRS_SYNC_SOURCE_USB;
+  CRS_InitStruct.Polarity = RCC_CRS_SYNC_POLARITY_RISING;
+  CRS_InitStruct.ReloadValue = __HAL_RCC_CRS_RELOADVALUE_CALCULATE(48000000, 1000);
+  CRS_InitStruct.ErrorLimitValue = 34;
+  CRS_InitStruct.HSI48CalibrationValue = 32;
+  HAL_RCCEx_CRSConfig(&CRS_InitStruct);
+
+  HAL_PWREx_EnableVddUSB();
+}
+
+static void MX_USB_HCD_Init(void)
+{
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
+
+  __HAL_RCC_GPIOA_CLK_ENABLE();
+  GPIO_InitStruct.Pin = USB_FS_N_Pin | USB_FS_P_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  GPIO_InitStruct.Alternate = GPIO_AF10_USB;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  __HAL_RCC_USB_CLK_ENABLE();
+
+  HAL_NVIC_SetPriority(USB_DRD_FS_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(USB_DRD_FS_IRQn);
+
+  hhcd_USB_DRD_FS.Instance = USB_DRD_FS;
+  hhcd_USB_DRD_FS.Init.Host_channels = 8;
+  hhcd_USB_DRD_FS.Init.speed = HCD_SPEED_FULL;
+  hhcd_USB_DRD_FS.Init.phy_itface = HCD_PHY_EMBEDDED;
+  hhcd_USB_DRD_FS.Init.Sof_enable = DISABLE;
+  hhcd_USB_DRD_FS.Init.low_power_enable = DISABLE;
+  hhcd_USB_DRD_FS.Init.vbus_sensing_enable = DISABLE;
+  hhcd_USB_DRD_FS.Init.bulk_doublebuffer_enable = DISABLE;
+  hhcd_USB_DRD_FS.Init.iso_singlebuffer_enable = DISABLE;
+  if (HAL_HCD_Init(&hhcd_USB_DRD_FS) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
 static void MX_LPUART1_Init(void)
 {
   GPIO_InitTypeDef GPIO_InitStruct = {0};

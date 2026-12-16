@@ -58,6 +58,7 @@ void Error_Handler(void);
 /* USER CODE BEGIN EFP */
 extern UART_HandleTypeDef hlpuart1;
 extern DMA_HandleTypeDef handle_GPDMA1_Channel7;
+extern HCD_HandleTypeDef hhcd_USB_DRD_FS;
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/

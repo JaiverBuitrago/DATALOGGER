@@ -1,5 +1,6 @@
 #include "ThermoDriver.h"
 
+#include "PortManager.h"
 #include "data_security.h"
 #include "storage.h"
 #include "stm32h5xx_hal.h"
@@ -34,7 +35,7 @@
  * solo formatea la fila y la entrega a DataSecurity_EnqueueCsv(), que
  * centraliza la cola RAM, el batching, la SD, los reintentos y las cabeceras.
  */
-#define THERMO_PORT_COUNT                     8U
+#define THERMO_PORT_COUNT                     TOTAL_PORTS
 #define THERMO_CSV_LINE_SIZE                 96U
 
 /*
