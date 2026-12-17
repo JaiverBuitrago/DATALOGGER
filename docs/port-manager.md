@@ -32,7 +32,7 @@ longitud y el índice de puerto. El driver se encarga de parsear, validar y acum
 | **Carga esperada** | 5–6 sensores UART simultáneos, 1–3 comandos cada uno, periodo 1 s…60 s. |
 | **Loop principal** | Polling puro de flags (`while(1) { revisar flags; }`); sin `WFI` todavía. |
 | **Memoria RX** | 6144 bytes totales (`MAX_TOTAL_RX_MEMORY`), compartidos por todos los puertos. |
-| **Comandos totales** | `MAX_COMMANDS_TOTAL = 40`; límite global de comandos registrados (`TOTAL_PORTS = 9`). |
+| **Comandos totales** | `MAX_COMMANDS_TOTAL = 40`; límite global de comandos registrados (`TOTAL_PORTS = 10`). |
 
 ### Memoria RX
 
@@ -223,8 +223,17 @@ typedef enum {
 
 ## 6. Soporte USB Host CDC-ACM (`PORT_USB`)
 
-- **Puerto lógico y capacidad:** `PORT_USB` (índice `8`, `TOTAL_PORTS = 9`).
+- **Puerto lógico y capacidad:** `PORT_USB` (índice `8`, `TOTAL_PORTS = 10`).
 - **Periférico y reloj:** `USB_DRD_FS` en modo Host Full-Speed (`PA11` DM / `PA12` DP) alimentado por `HSI48` con calibración automática `CRS` (`RCC_CRS_SYNC_SOURCE_USB`).
 - **Pila USBX:** Azure RTOS USBX en modo cooperativo `UX_STANDALONE`, encapsulado en `UsbTransport` (`UsbTransport_Init()`, `UsbTransport_Process()`).
 - **Abstracción de transporte (`PortTransportOps_t`):** `PortManager` selecciona `s_uartTransportOps` para puertos UART/RS-485 o `s_usbTransportOps` para `PORT_USB` configurado con `PortManager_ConfigureTransport(PORT_USB, PORT_MODE_USB_CDC, NULL, 0U)`.
 - **Almacenamiento CSV:** Cuando `PORT_USB` está activo con un driver en `portConfiguration[]`, sus filas se encolan en `DataSecurity` bajo el fichero `P9_<MODELO>.csv` (p. ej. `P9_TH42C.csv`).
+
+---
+
+## 7. Soporte Ethernet TCP/UDP (`PORT_ETH`)
+
+- **Puerto lógico y capacidad:** `PORT_ETH` (índice `9`, `TOTAL_PORTS = 10`).
+- **Hardware y PHY:** Periférico `HAL_ETH` en modo RMII (`PA1`, `PA2`, `PA7`, `PC1`, `PC4`, `PC5`, `PG11`, `PG13`, `PB15`) + controlador PHY `lan8742` encapsulado en `EthTransport` (`EthTransport_Init()`, `EthTransport_ConfigureNet()`, `EthTransport_Process()`).
+- **Abstracción de transporte (`PortTransportOps_t`):** `PortManager` selecciona `s_ethTransportOps` para `PORT_ETH` configurado con `PortManager_ConfigureTransport(PORT_ETH, PORT_MODE_ETH_TCP, NULL, 0U)` (o `PORT_MODE_ETH_UDP`) y `PortManager_ConfigureEthEndpoint(PORT_ETH, &ethEndpoint)` (`PortEthEndpoint_t` con `remoteIp`, `remotePort`, `localPort`).
+- **Almacenamiento CSV:** Cuando `PORT_ETH` está activo con un driver en `portConfiguration[]`, sus filas se encolan en `DataSecurity` bajo el fichero `P10_<MODELO>.csv` (p. ej. `P10_TH42C.csv`).

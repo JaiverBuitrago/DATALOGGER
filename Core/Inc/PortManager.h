@@ -11,7 +11,7 @@
  * Configuración general
  * ========================================================= */
 
-#define TOTAL_PORTS             9U
+#define TOTAL_PORTS             10U
 
 /* Memoria RX total:
  * Incluye los dos bloques A/B de todos los puertos.
@@ -40,7 +40,8 @@ typedef enum
     PORT_485,
     PORT_485_2,
     PORT_485_3,
-    PORT_USB
+    PORT_USB,
+    PORT_ETH
 
 } PortIndex_t;
 
@@ -49,9 +50,19 @@ typedef enum
     PORT_MODE_RS232 = 0,
     PORT_MODE_RS485_GPIO_DE,
     PORT_MODE_RS485_RX_ONLY,
-    PORT_MODE_USB_CDC
+    PORT_MODE_USB_CDC,
+    PORT_MODE_ETH_TCP,
+    PORT_MODE_ETH_UDP
 
 } PortTransportMode_t;
+
+typedef struct
+{
+    uint8_t  remoteIp[4];
+    uint16_t remotePort;
+    uint16_t localPort;
+
+} PortEthEndpoint_t;
 
 
 /* =========================================================
@@ -65,6 +76,11 @@ void PortManager_ConfigureTransport(
     PortTransportMode_t mode,
     GPIO_TypeDef *dePort,
     uint16_t dePin
+);
+
+void PortManager_ConfigureEthEndpoint(
+    PortIndex_t port,
+    const PortEthEndpoint_t *endpoint
 );
 
 bool PortManager_RegisterPort(

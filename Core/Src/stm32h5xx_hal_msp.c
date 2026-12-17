@@ -795,5 +795,28 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* huart)
 }
 
 /* USER CODE BEGIN 1 */
+void HAL_ETH_MspInit(ETH_HandleTypeDef *ethHandle)
+{
+  if (ethHandle->Instance == ETH)
+  {
+    __HAL_RCC_ETH_CLK_ENABLE();
+    __HAL_RCC_ETHTX_CLK_ENABLE();
+    __HAL_RCC_ETHRX_CLK_ENABLE();
 
+    HAL_NVIC_SetPriority(ETH_IRQn, 5, 0);
+    HAL_NVIC_EnableIRQ(ETH_IRQn);
+  }
+}
+
+void HAL_ETH_MspDeInit(ETH_HandleTypeDef *ethHandle)
+{
+  if (ethHandle->Instance == ETH)
+  {
+    __HAL_RCC_ETH_CLK_DISABLE();
+    __HAL_RCC_ETHTX_CLK_DISABLE();
+    __HAL_RCC_ETHRX_CLK_DISABLE();
+
+    HAL_NVIC_DisableIRQ(ETH_IRQn);
+  }
+}
 /* USER CODE END 1 */

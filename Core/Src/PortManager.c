@@ -1,5 +1,6 @@
 #include "PortManager.h"
 #include "UsbTransport.h"
+#include "EthTransport.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -10,7 +11,7 @@
 #define PORT_NO_COMMAND                   0xFFFFU
 #define PORT_MANAGER_RESUME_COOLDOWN_MS   2000U
 #define PORT_MANAGER_RS485_TURNAROUND_MS  30U
-#define USB_RX_IDLE_GAP_MS                20U
+#define STREAM_RX_IDLE_GAP_MS             20U
 
 
 /* =========================================================
@@ -39,6 +40,7 @@ static UART_HandleTypeDef * const portUarts[TOTAL_PORTS] =
     &hlpuart1,
     &hlpuart1,
     &hlpuart1,
+    NULL,
     NULL
 };
 
@@ -158,7 +160,7 @@ struct PortContainer
     /* Temporización */
 
     uint32_t responseStartTick;
-    uint32_t lastUsbRxByteTick;
+    uint32_t lastStreamRxByteTick;
 
 
     /* Máquina de estados */
@@ -166,7 +168,7 @@ struct PortContainer
     volatile PortState_t state;
 
 
-    /* Transporte físico (RS232 / RS485 Half-Duplex / RX-only / USB CDC) */
+    /* Transporte físico (RS232 / RS485 Half-Duplex / RX-only / USB CDC / ETH) */
 
     PortTransportMode_t transportMode;
 
@@ -175,6 +177,10 @@ struct PortContainer
     GPIO_TypeDef *dePort;
 
     uint16_t dePin;
+
+    PortEthEndpoint_t ethEndpoint;
+
+    bool ethEndpointConfigured;
 
 };
 
@@ -337,6 +343,34 @@ static bool UsbPort_Abort(
     PortContainer_t *port
 );
 
+static bool EthPort_Init(
+    PortContainer_t *port,
+    const SensorDriver_t *driver,
+    bool sharesUart
+);
+
+static void EthPort_StartTx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    const uint8_t *txData,
+    uint16_t txLength
+);
+
+static bool EthPort_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+);
+
+static void EthPort_Poll(
+    PortContainer_t *port,
+    uint32_t currentTime
+);
+
+static bool EthPort_Abort(
+    PortContainer_t *port
+);
+
 static const PortTransportOps_t s_uartTransportOps =
 {
     .Init    = UartTransport_Init,
@@ -354,6 +388,39 @@ static const PortTransportOps_t s_usbTransportOps =
     .Poll    = UsbPort_Poll,
     .Abort   = UsbPort_Abort
 };
+
+static const PortTransportOps_t s_ethTransportOps =
+{
+    .Init    = EthPort_Init,
+    .StartTx = EthPort_StartTx,
+    .ArmRx   = EthPort_ArmRx,
+    .Poll    = EthPort_Poll,
+    .Abort   = EthPort_Abort
+};
+
+
+/* =========================================================
+ * Helpers de modo de transporte
+ * ========================================================= */
+
+static bool PortManager_IsUartMode(PortTransportMode_t mode)
+{
+    return (mode == PORT_MODE_RS232) ||
+           (mode == PORT_MODE_RS485_GPIO_DE) ||
+           (mode == PORT_MODE_RS485_RX_ONLY);
+}
+
+static bool PortManager_IsEthMode(PortTransportMode_t mode)
+{
+    return (mode == PORT_MODE_ETH_TCP) ||
+           (mode == PORT_MODE_ETH_UDP);
+}
+
+static bool PortManager_IsStreamMode(PortTransportMode_t mode)
+{
+    return (mode == PORT_MODE_USB_CDC) ||
+           PortManager_IsEthMode(mode);
+}
 
 
 /* =========================================================
@@ -455,7 +522,7 @@ void PortManager_ConfigureTransport(
         return;
     }
 
-    if (mode == PORT_MODE_USB_CDC)
+    if (PortManager_IsStreamMode(mode))
     {
         ports[port].transportMode = mode;
         ports[port].dePort        = NULL;
@@ -468,6 +535,35 @@ void PortManager_ConfigureTransport(
     ports[port].dePin         = dePin;
 
     PortManager_SetRs485De(&ports[port], false);
+}
+
+void PortManager_ConfigureEthEndpoint(
+    PortIndex_t port,
+    const PortEthEndpoint_t *endpoint
+)
+{
+    if (((uint32_t)port >= TOTAL_PORTS) || (endpoint == NULL))
+    {
+        return;
+    }
+
+    ports[port].ethEndpoint           = *endpoint;
+    ports[port].ethEndpointConfigured = true;
+
+    if (PortManager_IsEthMode(ports[port].transportMode) &&
+        (ports[port].state != PORT_OFF))
+    {
+        EthEndpointConfig_t epCfg;
+
+        epCfg.proto = (ports[port].transportMode == PORT_MODE_ETH_UDP)
+            ? ETH_PROTO_UDP
+            : ETH_PROTO_TCP;
+        memcpy(epCfg.remoteIp, endpoint->remoteIp, sizeof(epCfg.remoteIp));
+        epCfg.remotePort = endpoint->remotePort;
+        epCfg.localPort  = endpoint->localPort;
+
+        EthTransport_SetEndpoint(&epCfg);
+    }
 }
 
 static void PortManager_SetRs485De(
@@ -826,7 +922,11 @@ static bool UsbPort_Init(
     return true;
 }
 
-static bool UsbPort_ArmRx(
+/* =========================================================
+ * Helpers compartidos de transporte stream (USB CDC / ETH)
+ * ========================================================= */
+
+static bool StreamPort_ArmRx(
     PortContainer_t *port,
     const SensorCommand_t *config,
     bool flushBeforeArm
@@ -844,16 +944,106 @@ static bool UsbPort_ArmRx(
 
     now = HAL_GetTick();
 
-    port->receivedLength    = 0U;
-    port->scanOffset        = 0U;
-    port->rxComplete        = false;
-    port->rxError           = false;
-    port->rxBufferFull      = false;
-    port->rxDmaActive       = true;
-    port->responseStartTick = now;
-    port->lastUsbRxByteTick = now;
+    port->receivedLength       = 0U;
+    port->scanOffset           = 0U;
+    port->rxComplete           = false;
+    port->rxError              = false;
+    port->rxBufferFull         = false;
+    port->rxDmaActive          = true;
+    port->responseStartTick    = now;
+    port->lastStreamRxByteTick = now;
 
     return true;
+}
+
+static void StreamPort_PollRx(
+    PortContainer_t *port,
+    uint32_t currentTime,
+    uint16_t (*popRxFn)(uint8_t *dst, uint16_t maxLength)
+)
+{
+    uint16_t commandIndex;
+    const SensorCommand_t *config;
+    uint16_t targetLimit;
+
+    if ((port == NULL) || (popRxFn == NULL))
+    {
+        return;
+    }
+
+    if ((port->state != PORT_WAIT_RX) || port->txActive)
+    {
+        return;
+    }
+
+    commandIndex = port->currentCommand;
+
+    if (commandIndex >= port->commandCount)
+    {
+        return;
+    }
+
+    config = port->commands[commandIndex].config;
+
+    if ((config == NULL) || (port->activeRxBuffer == NULL))
+    {
+        return;
+    }
+
+    targetLimit = (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+        ? config->responseLength
+        : config->maxResponseSize;
+
+    if (port->receivedLength < targetLimit)
+    {
+        uint16_t space = (uint16_t)(targetLimit - port->receivedLength);
+        uint16_t popped = popRxFn(
+            &port->activeRxBuffer[port->receivedLength],
+            space
+        );
+
+        if (popped > 0U)
+        {
+            port->receivedLength       = (uint16_t)(port->receivedLength + popped);
+            port->lastStreamRxByteTick = currentTime;
+        }
+    }
+
+    if (config->rxMode == SENSOR_RX_FIXED_LENGTH)
+    {
+        if (port->receivedLength >= config->responseLength)
+        {
+            port->receivedLength = config->responseLength;
+            port->rxDmaActive    = false;
+            port->rxComplete     = true;
+        }
+    }
+    else if (config->rxMode == SENSOR_RX_TERMINATOR)
+    {
+        if (port->receivedLength >= config->maxResponseSize)
+        {
+            port->rxBufferFull = true;
+        }
+    }
+    else if (config->rxMode == SENSOR_RX_IDLE)
+    {
+        if ((port->receivedLength > 0U) &&
+            ((port->receivedLength >= config->maxResponseSize) ||
+             ((uint32_t)(currentTime - port->lastStreamRxByteTick) >= STREAM_RX_IDLE_GAP_MS)))
+        {
+            port->rxDmaActive = false;
+            port->rxComplete  = true;
+        }
+    }
+}
+
+static bool UsbPort_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+)
+{
+    return StreamPort_ArmRx(port, config, flushBeforeArm);
 }
 
 static void UsbPort_StartTx(
@@ -936,76 +1126,13 @@ static void UsbPort_Poll(
                 return;
             }
 
-            port->txComplete        = true;
-            port->responseStartTick = currentTime;
-            port->lastUsbRxByteTick = currentTime;
+            port->txComplete           = true;
+            port->responseStartTick    = currentTime;
+            port->lastStreamRxByteTick = currentTime;
         }
     }
 
-    if ((port->state == PORT_WAIT_RX) && (!port->txActive))
-    {
-        uint16_t commandIndex = port->currentCommand;
-        const SensorCommand_t *config;
-        uint16_t targetLimit;
-
-        if (commandIndex >= port->commandCount)
-        {
-            return;
-        }
-
-        config = port->commands[commandIndex].config;
-
-        if ((config == NULL) || (port->activeRxBuffer == NULL))
-        {
-            return;
-        }
-
-        targetLimit = (config->rxMode == SENSOR_RX_FIXED_LENGTH)
-            ? config->responseLength
-            : config->maxResponseSize;
-
-        if (port->receivedLength < targetLimit)
-        {
-            uint16_t space = (uint16_t)(targetLimit - port->receivedLength);
-            uint16_t popped = UsbTransport_PopRx(
-                &port->activeRxBuffer[port->receivedLength],
-                space
-            );
-
-            if (popped > 0U)
-            {
-                port->receivedLength   = (uint16_t)(port->receivedLength + popped);
-                port->lastUsbRxByteTick = currentTime;
-            }
-        }
-
-        if (config->rxMode == SENSOR_RX_FIXED_LENGTH)
-        {
-            if (port->receivedLength >= config->responseLength)
-            {
-                port->receivedLength = config->responseLength;
-                port->rxDmaActive    = false;
-                port->rxComplete     = true;
-            }
-        }
-        else if (config->rxMode == SENSOR_RX_TERMINATOR)
-        {
-            if (port->receivedLength >= config->maxResponseSize)
-            {
-                port->rxBufferFull = true;
-            }
-        }
-        else if (config->rxMode == SENSOR_RX_IDLE)
-        {
-            if ((port->receivedLength > 0U) &&
-                ((port->receivedLength >= config->maxResponseSize) ||
-                 ((uint32_t)(currentTime - port->lastUsbRxByteTick) >= USB_RX_IDLE_GAP_MS)))
-            {
-                port->rxDmaActive = false;
-                port->rxComplete  = true;
-            }
-        }
-    }
+    StreamPort_PollRx(port, currentTime, UsbTransport_PopRx);
 }
 
 static bool UsbPort_Abort(
@@ -1013,6 +1140,154 @@ static bool UsbPort_Abort(
 )
 {
     UsbTransport_Abort();
+
+    if (port != NULL)
+    {
+        port->txActive    = false;
+        port->rxDmaActive = false;
+    }
+
+    return true;
+}
+
+
+/* =========================================================
+ * Implementación de transporte Ethernet (TCP / UDP)
+ * ========================================================= */
+
+static bool EthPort_Init(
+    PortContainer_t *port,
+    const SensorDriver_t *driver,
+    bool sharesUart
+)
+{
+    (void)sharesUart;
+
+    if ((port == NULL) || (driver == NULL))
+    {
+        return false;
+    }
+
+    if (port->ethEndpointConfigured)
+    {
+        EthEndpointConfig_t epCfg;
+
+        epCfg.proto = (port->transportMode == PORT_MODE_ETH_UDP)
+            ? ETH_PROTO_UDP
+            : ETH_PROTO_TCP;
+        memcpy(epCfg.remoteIp, port->ethEndpoint.remoteIp, sizeof(epCfg.remoteIp));
+        epCfg.remotePort = port->ethEndpoint.remotePort;
+        epCfg.localPort  = port->ethEndpoint.localPort;
+
+        EthTransport_SetEndpoint(&epCfg);
+    }
+
+    return true;
+}
+
+static bool EthPort_ArmRx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    bool flushBeforeArm
+)
+{
+    return StreamPort_ArmRx(port, config, flushBeforeArm);
+}
+
+static void EthPort_StartTx(
+    PortContainer_t *port,
+    const SensorCommand_t *config,
+    const uint8_t *txData,
+    uint16_t txLength
+)
+{
+    if (!EthTransport_IsConnected())
+    {
+        port->rxError = true;
+        port->state   = PORT_ERROR;
+        return;
+    }
+
+    if (!config->continuous_rx)
+    {
+        EthTransport_FlushRx();
+    }
+
+    (void)EthPort_ArmRx(port, config, !config->continuous_rx);
+
+    if (config->continuous_rx)
+    {
+        port->txActive   = false;
+        port->txComplete = true;
+        port->state      = PORT_WAIT_RX;
+        return;
+    }
+
+    if (!EthTransport_WriteAsync(txData, txLength))
+    {
+        port->txActive    = false;
+        port->rxDmaActive = false;
+        port->rxError     = true;
+        port->state       = PORT_ERROR;
+        return;
+    }
+
+    port->txActive = true;
+    port->state    = PORT_WAIT_RX;
+}
+
+static void EthPort_Poll(
+    PortContainer_t *port,
+    uint32_t currentTime
+)
+{
+    EthTransport_Process();
+
+    if (port == NULL)
+    {
+        return;
+    }
+
+    if (EthTransport_ConsumeLinkError())
+    {
+        if ((port->state == PORT_WAIT_RX) || port->txActive)
+        {
+            port->txActive = false;
+            port->rxError  = true;
+            port->state    = PORT_ERROR;
+            return;
+        }
+    }
+
+    if (port->txActive)
+    {
+        bool txErr = false;
+
+        if (EthTransport_PollTxDone(&txErr))
+        {
+            port->txActive = false;
+
+            if (txErr)
+            {
+                port->rxError = true;
+                port->state   = PORT_ERROR;
+                return;
+            }
+
+            port->txComplete           = true;
+            port->responseStartTick    = currentTime;
+            port->lastStreamRxByteTick = currentTime;
+        }
+    }
+
+    StreamPort_PollRx(port, currentTime, EthTransport_PopRx);
+}
+
+static bool EthPort_Abort(
+    PortContainer_t *port
+)
+{
+    EthTransport_Abort();
 
     if (port != NULL)
     {
@@ -1061,16 +1336,16 @@ bool PortManager_RegisterPort(
 
     huart = portUarts[index];
 
-    bool isUsb = (ports[index].transportMode == PORT_MODE_USB_CDC);
+    bool isUart = PortManager_IsUartMode(ports[index].transportMode);
 
 
-    /* Validar argumentos y configuración UART/USB del driver */
+    /* Validar argumentos y configuración de transporte del driver */
 
-    if ((!isUsb && (huart == NULL)) ||
+    if ((isUart && (huart == NULL)) ||
         (driver == NULL) ||
         (driver->commands == NULL) ||
         (driver->commandCount == 0U) ||
-        (driver->baudRate == 0U))
+        (isUart && (driver->baudRate == 0U)))
     {
         return false;
     }
@@ -1104,7 +1379,7 @@ bool PortManager_RegisterPort(
 
     bool sharesUart = false;
 
-    if (!isUsb)
+    if (isUart)
     {
         for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
         {
@@ -1261,11 +1536,23 @@ bool PortManager_RegisterPort(
 
 
     /* =====================================================
-     * Inicializar transporte físico (UART o USB CDC)
+     * Inicializar transporte físico (UART, USB CDC o ETH)
      * ===================================================== */
 
-    ports[index].huart        = huart;
-    ports[index].transportOps = isUsb ? &s_usbTransportOps : &s_uartTransportOps;
+    ports[index].huart = huart;
+
+    if (ports[index].transportMode == PORT_MODE_USB_CDC)
+    {
+        ports[index].transportOps = &s_usbTransportOps;
+    }
+    else if (PortManager_IsEthMode(ports[index].transportMode))
+    {
+        ports[index].transportOps = &s_ethTransportOps;
+    }
+    else
+    {
+        ports[index].transportOps = &s_uartTransportOps;
+    }
 
     if (!ports[index].transportOps->Init(&ports[index], driver, sharesUart))
     {
@@ -1368,7 +1655,7 @@ bool PortManager_RegisterPort(
 
     ports[index].responseStartTick = 0U;
 
-    ports[index].lastUsbRxByteTick = 0U;
+    ports[index].lastStreamRxByteTick = 0U;
 
     ports[index].currentCommand = PORT_NO_COMMAND;
 
@@ -2017,7 +2304,7 @@ static void PortManager_ProcessPort(
 
                 if (port->txActive)
                 {
-                    if (port->transportMode == PORT_MODE_USB_CDC)
+                    if (PortManager_IsStreamMode(port->transportMode))
                     {
                         if (!PortManager_AbortTransaction(port))
                         {
@@ -2045,7 +2332,7 @@ static void PortManager_ProcessPort(
                     break;
                 }
 
-                if (port->transportMode == PORT_MODE_USB_CDC)
+                if (PortManager_IsStreamMode(port->transportMode))
                 {
                     if ((config->ProcessResponse != NULL) &&
                         (port->receivedLength > 0U))

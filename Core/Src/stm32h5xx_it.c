@@ -421,4 +421,9 @@ void USB_DRD_FS_IRQHandler(void)
 {
   HAL_HCD_IRQHandler(&hhcd_USB_DRD_FS);
 }
+
+void ETH_IRQHandler(void)
+{
+  HAL_ETH_IRQHandler(&heth);
+}
 /* USER CODE END 1 */

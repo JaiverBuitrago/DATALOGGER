@@ -68,7 +68,7 @@ Secuencia en `main()`:
 4. `RTC_Service_Init(&hi2c1)` — detecta el DS3231 y valida la hora.
 5. `Storage_Init()` — monta la microSD; si falla, enciende el LED rojo y deja `sdReady = false`.
 6. `ThermoDriver_Init()`, `PartisolDriver_Init()`, `BAM1020Driver_Init()`, `APIDriver_Init()` y `DataSecurity_Init()`.
-7. `PortManager_Init()`, `UsbTransport_Init()` (`USB_DRD_FS` Host CDC-ACM en `PA11`/`PA12`, `HSI48` + `CRS`, `UX_STANDALONE`), `PortManager_ConfigureTransport(PORT_USB, PORT_MODE_USB_CDC, NULL, 0U)` y registro de los puertos activos de `portConfiguration[]` (`TOTAL_PORTS = 9`).
+7. `PortManager_Init()`, `UsbTransport_Init()` (`USB_DRD_FS` Host CDC-ACM en `PA11`/`PA12`, `HSI48` + `CRS`, `UX_STANDALONE`), `EthTransport_Init()` (`HAL_ETH` RMII + `lan8742` PHY + `EthTransport_ConfigureNet()`), `PortManager_ConfigureTransport()` / `PortManager_ConfigureEthEndpoint()` y registro de los puertos activos de `portConfiguration[]` (`TOTAL_PORTS = 10`).
 8. `BSP_COM_Init(COM1, 115200 8N1)` para `printf`.
 9. Entrada al bucle principal.
 
@@ -250,3 +250,4 @@ Todo es estático; no se usa `malloc`/`calloc`.
 | `PORT_5` | `true` | `BAM1020_Driver` | `UART9` (`PG1`/`PG0`) |
 | `PORT_485` | `false` *(base RS-485)* | `NULL` | `LPUART1` (`PB6`/`PB7` + `PF12` `RS485_DE`, `GPDMA1_Ch7`) |
 | `PORT_USB` | `false` *(base USB Host CDC)* | `NULL` | `USB_DRD_FS` (`PA11`/`PA12`, `HSI48` + `CRS`, `UX_STANDALONE`, `PortTransportOps_t`) — CSV `P9_<MODELO>.csv` |
+| `PORT_ETH` | `false` *(base ETH TCP/UDP)* | `NULL` | `HAL_ETH` RMII + `lan8742` + `EthTransport` (`PORT_MODE_ETH_TCP`/`PORT_MODE_ETH_UDP`, `PortManager_ConfigureEthEndpoint`) — CSV `P10_<MODELO>.csv` |

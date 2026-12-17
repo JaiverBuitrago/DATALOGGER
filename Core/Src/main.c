@@ -37,6 +37,7 @@
 #include "rtc_service.h"
 #include "ux_api.h"
 #include "UsbTransport.h"
+#include "EthTransport.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -81,6 +82,9 @@ DMA_HandleTypeDef handle_GPDMA1_Channel2;
 UART_HandleTypeDef hlpuart1;
 DMA_HandleTypeDef handle_GPDMA1_Channel7;
 HCD_HandleTypeDef hhcd_USB_DRD_FS;
+ETH_HandleTypeDef heth;
+ETH_DMADescTypeDef DMARxDscrTab[ETH_RX_DESC_CNT] __attribute__((aligned(4)));
+ETH_DMADescTypeDef DMATxDscrTab[ETH_TX_DESC_CNT] __attribute__((aligned(4)));
 static uint8_t ux_byte_pool_buffer[USBX_BYTE_POOL_SIZE] __attribute__((aligned(4)));
 volatile uint8_t sd_dma_done = 0;
 /* Estado de control de adquisición por botón */
@@ -109,7 +113,8 @@ static const PortConfiguration_t portConfiguration[] =
     {PORT_4, true, &Partisol2025_Driver},
     {PORT_5, true, &BAM1020_Driver},
     {PORT_485, false, NULL},                 /* Referencia RS-485: {PORT_485, true, &Thermo48C_Driver} */
-    {PORT_USB, false, NULL}                  /* Referencia USB Host CDC: {PORT_USB, true, &Thermo42C_Driver} */
+    {PORT_USB, false, NULL},                 /* Referencia USB Host CDC: {PORT_USB, true, &Thermo42C_Driver} */
+    {PORT_ETH, false, NULL}                  /* Referencia ETH TCP: {PORT_ETH, true, &Thermo42C_Driver} */
 };
 /* USER CODE END PV */
 
@@ -130,6 +135,7 @@ static void MX_I2C1_Init(void);
 static void MX_LPUART1_Init(void);
 static void MX_USB_Clock_Init(void);
 static void MX_USB_HCD_Init(void);
+static void MX_ETH_Init(void);
 static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk);
 /* USER CODE END PFP */
 
@@ -224,6 +230,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   MX_LPUART1_Init();
   MX_USB_HCD_Init();
+  MX_ETH_Init();
   if (ux_system_initialize(ux_byte_pool_buffer, USBX_BYTE_POOL_SIZE, UX_NULL, 0U) != UX_SUCCESS)
   {
     Error_Handler();
@@ -297,6 +304,19 @@ int main(void)
       Error_Handler();
   }
 
+  if (!EthTransport_Init())
+  {
+      Error_Handler();
+  }
+
+  const EthNetConfig_t ethNetCfg = {
+      {192U, 168U, 1U, 50U},
+      {255U, 255U, 255U, 0U},
+      {192U, 168U, 1U, 1U},
+      {0x00U, 0x80U, 0xE1U, 0x00U, 0x00U, 0x01U}
+  };
+  EthTransport_ConfigureNet(&ethNetCfg);
+
   PortManager_ConfigureTransport(
       PORT_485,
       PORT_MODE_RS485_GPIO_DE,
@@ -311,9 +331,24 @@ int main(void)
       0U
   );
 
+  PortManager_ConfigureTransport(
+      PORT_ETH,
+      PORT_MODE_ETH_TCP,
+      NULL,
+      0U
+  );
+
+  const PortEthEndpoint_t ethEndpoint = {
+      {192U, 168U, 1U, 100U},
+      5000U,
+      0U
+  };
+  PortManager_ConfigureEthEndpoint(PORT_ETH, &ethEndpoint);
+
   /* Register configured active ports */
 
   bool usbPortActive = false;
+  bool ethPortActive = false;
 
   for (uint8_t i = 0U;
        i < (sizeof(portConfiguration) / sizeof(portConfiguration[0]));
@@ -339,6 +374,11 @@ int main(void)
       if (portConfiguration[i].port == PORT_USB)
       {
           usbPortActive = true;
+      }
+
+      if (portConfiguration[i].port == PORT_ETH)
+      {
+          ethPortActive = true;
       }
 
       DataSecurity_RegisterDriverRef(portConfiguration[i].driver);
@@ -421,6 +461,11 @@ int main(void)
     if (usbPortActive && !(currentAcquisitionState && sdReady))
     {
         UsbTransport_Process();
+    }
+
+    if (ethPortActive && !(currentAcquisitionState && sdReady))
+    {
+        EthTransport_Process();
     }
 
 
@@ -1210,6 +1255,24 @@ void BSP_PB_Callback(Button_TypeDef Button)
             acquisitionActive = !acquisitionActive;
         }
     }
+}
+
+static void MX_ETH_Init(void)
+{
+  static uint8_t MACAddr[6] = {0x00U, 0x80U, 0xE1U, 0x00U, 0x00U, 0x01U};
+
+  heth.Instance = ETH;
+  heth.Init.MACAddr = MACAddr;
+  heth.Init.MediaInterface = HAL_ETH_RMII_MODE;
+  heth.Init.TxDesc = DMATxDscrTab;
+  heth.Init.RxDesc = DMARxDscrTab;
+  heth.Init.RxBuffLen = 1524U;
+
+  if (HAL_ETH_Init(&heth) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  HAL_ETH_SetMDIOClockRange(&heth);
 }
 /* USER CODE END 4 */
 

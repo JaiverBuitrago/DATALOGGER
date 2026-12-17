@@ -189,4 +189,8 @@ python ZProbe/Partisol.py --port COM9 --baudrate 9600 --interval 2
 # Thermo / API con filtrado multi-drop (silencia IDs ajenos)
 python ZProbe/Thermo.py --id 43 --multi-drop --self-test
 python ZProbe/API.py --id 123 --multi-drop --self-test
+
+# Simulador Ethernet TCP/UDP para PORT_ETH (modos echo, thermo, api)
+python ZProbe/EthSensorSim.py --self-test
+python ZProbe/EthSensorSim.py --proto tcp --host 0.0.0.0 --port 5000 --mode thermo
 ```
