@@ -1,119 +1,41 @@
 # Roadmap
 
-Proyección de expansión y próximas fases del proyecto **DATALOGGER**.
+Estado real de implementación y proyección de próximas fases del proyecto **DATALOGGER**.
 
 ---
 
-## 1. Conectividad actual (validado)
+## 1. Conectividad y Drivers Implementados
 
-| Interfaz | Estado | Comentario |
+| Interfaz / Módulo | Estado | Detalle |
 | :--- | :---: | :--- |
-| 5 × RS-232 (UART) | ✅ | 5 puertos con DMA; `PORT_5` validado con Thermo 42C. |
-| microSD (SPI1 + FatFs) | ✅ | Escritura en lote, auto-pause y hot-plug seguros. |
-| RTC DS3231 (I2C1) | ✅ | Hora cacheada, resync cada hora. |
-| Console USART3 (ST-Link VCP) | ✅ | 115200 8N1, telemetría y control. |
+| 5 × RS-232 (UART + GPDMA1) | ✅ | `PORT_1..PORT_5` operativos; validados con Thermo, BAM-1020 y Partisol 2025 |
+| microSD (`SPI1` + `FatFs` + `DataSecurity`) | ✅ | Cola centralizada 160 filas, coalescing por fichero, auto-pause y hot-plug |
+| RTC `DS3231` (`I2C1`) | ✅ | Hora cacheada con resincronización horaria |
+| Consola `USART3` (ST-Link VCP) | ✅ | 115200 8N1 para telemetría y diagnóstico HIL |
+| `PORT_485` (`LPUART1` + `PF12` + `GPDMA1_Ch7`) | 🟡 Base lista | Control `DE`/`/RE`, `RX_ONLY` y multi-drop (`Thermo`/`API`); pendiente prueba física con USB-RS485 (`US-05`) |
+| `PORT_USB` (`USB_DRD_FS` Host CDC-ACM) | 🟡 Base lista | `USBX UX_STANDALONE` + `UsbTransport` + `PortTransportOps_t`; pendiente sensor USB + hub 5V OTG |
+| `PORT_ETH` (`HAL_ETH` + `LAN8742` + `EthTransport`) | 🟡 Base lista | IPv4/ARP/ICMP/UDP/TCP estático + `ZProbe/EthSensorSim.py`; pendiente prueba en red física |
 
 ---
 
-## 2. Próximas fases (planificado)
+## 2. Próximas Fases
 
-### Fase A — Expansión de sensores UART
+### Fase A — Validación HIL de los Nuevos Transportes
+- **RS-485 (`US-05`):** validar `PORT_485` punto a punto y multi-drop (`Thermo.py` + `API.py`) con adaptador USB-RS485 y transceptor MAX3485.
+- **USB Host CDC-ACM:** validar `PORT_USB` con sensor meteorológico USB (o puente CDC-ACM) usando hub 5V externo en `CN13`.
+- **Ethernet:** validar `PORT_ETH` contra `ZProbe/EthSensorSim.py` y analizadores TCP/UDP en red local.
 
-| Componente | Prioridad | Descripción |
-| :--- | :---: | :--- |
-| **RS-485** | 🟡 Próxima | Transceptor externo + control de dirección; compartición de UART por multi-drop. |
-| **Sensores analógicos (ADC)** | 🟡 Próxima | Expansión por ADC interno de H563; hasta 3 canales adicionales. |
-| **Módulo WiFi / LoRa** | 🟠 Futuro | Comunicación punto-a-punto o malla; expansión por SPI o UART secundaria. |
-
-### Fase B — Nuevas familias de sensores
-
-| Sensor | Estado | Comentario |
-| :--- | :---: | :--- |
-| Thermo 48C (CO) | 🔶 Integración | Parche menor en `ThermoDriver.c` para activar comando `co`. |
-| Thermo 49C/49I (O₃) | 🔶 Integración | Igual que 48C; ya tiene estructura soportada. |
-| Thermo 43C (SO₂) | ✅ Validado | Ya compilado y testado en hardware. |
-
-### Fase C — Interfaces de comunicación no serie
-
-| Interfaz | Estado | Próximos pasos |
-| :--- | :---: | :--- |
-| **USB Device (CDC/MSC)** | 🟠 Futuro | Clase CDC para telemetría en tiempo real; MSC para exportación de logs. |
-| **Ethernet (LwIP)** | 🔭 Planned | Stack TCP/IP para envío remoto de logs o control web. |
-| **SDI-12** | 🔭 Planned | Interfaz single-wire a 1200 baudios; nuevo driver UART. |
-
-### Fase D — Mejora de infraestructura
-
-| Mejora | Estado | Comentario |
-| :--- | :---: | :--- |
-| **RTOS (FreeRTOS)** | 🔭 Planned | Migración opcional para escalar a más sensores; no cambia lógica actual. |
-| **Buffers RX multibuffer** | 🔭 Planned | Si evidencian contención real en campo, migración de ping-pong a cola genérica. |
-| **Prioridad de procesamiento entre comandos** | 🔭 Planned | Definición de cola de eventos en el loop principal. |
-| **Modo bajo consumo (WFI)** | 🔭 Planned | `Fase 2` del loop principal; dormir CPU cuando no hay flags pendientes. |
+### Fase B — Expansión Adicional
+- **SDI-12:** interfaz single-wire a 1200 baudios sobre UART/GPIO para sensores hidrológicos/meteorológicos.
+- **Sensores analógicos (ADC):** canales internos del STM32H563.
+- **Telemetría inalámbrica (WiFi / LoRa / Bluetooth):** envío remoto de resúmenes o alertas.
+- **Modo bajo consumo (`WFI`):** dormir CPU entre eventos cuando la adquisición esté en reposo.
 
 ---
 
-## 3. Roadmap visual
-
-```mermaid
-gantt
-    title Roadmap DATALOGGER
-    dateFormat  YYYY
-    axisFormat  %y
-    excludes    weekends
-
-    section Validado (2026)
-    5×UART + microSD          :a1, 2026, 12
-    RTC DS3231                :a2, after a1
-
-    section Expansión (2027)
-    RS-485 + dirección        :b1, 2027, 3
-    Sensores ADC              :b2, after b1
-    WiFi / LoRa (SPI/UART)    :b3, after b2
-
-    section Nuevos sensores (2027)
-    Thermo 48C/49C activación :c1, 2027, 2
-    USB Device (CDC/MSC)      :d1, after c1
-    Ethernet (LwIP)           :d2, after d1
-
-    section Mejora infraestructura (2027-28)
-    RTOS / FreeRTOS         :e1, 2027, 4
-    Buffers multibuffer      :e2, after e1
-    Modo WFI (bajo consumo)   :e3, after e2
-```
-
----
-
-## 4. Prioridades inmediatas (próximos 2 sprints)
-
-| # | Tarea | Dependencia | Estimación |
-| :--- | :--- | :---: | :---: |
-| 1 | Activar comando `co` en Thermo 48C/49C | Parche en `ThermoDriver.c` + cabeceras CSV | 2 h |
-| 2 | Integrar RS-485 con multi-drop UART | Nuevas funciones en `PortManager`; transceptor externo | 4 h |
-| 3 | Validar auto-pause + extracción en caliente con 2 sensores | Test en hardware con Thermo 42C + 43C simultáneos | 3 h |
-| 4 | Documentar contrato `Driver ↔ PortManager` (actualizar `docs/`) | Revisar `on_error` y `on_data_received` signatures | 2 h |
-
-> El orden de ejecución respeta la filosofía: **diseñar para el caso real conocido → medir → agregar complejidad solo si se justifica**.
-
----
-
-## 5. Meta a largo plazo
-
-- **Plataforma multi-sensor:** capacidad de leer simultáneamente Thermo, analógicos, RS-485 y,
-  en un futuro, Ethernet/WiFi.
-- **Gateways:** el mismo firmware puede correr en diferentes hardware (Nucleo, STM32H7, etc.)
-  gracias a la separación HAL/BSP.
-- **Compatible con CI:** scripts `hil_loop.ps1` preparados para integración continua (compilar,
-  flashear, testear y capturar logs en un solo comando).
-- **Sin dependencias externas:** todo el código (firmware + scripts + docs) vive en este repositorio;
-  no requiere herramientas propietarias más allá de CubeIDE y STM32CubeProgrammer.
-
----
-
-## 6. Filosofía del roadmap
+## 3. Filosofía del Roadmap
 
 > **"Diseñar para el caso real conocido → medir → agregar complejidad solo si se justifica por evidencia."**
 
-- Cada nueva funcionalidad se justifica con un caso de uso medido o un requisito de campo.
-- Las decisiones de arquitectura (bare-metal, memoria estática, sin RTOS) se mantienen mientras
-  no sean un cuello de botella comprobado.
-- Los cambios se documentan en `docs/` y se reflejan en el `README.md` y los logs `hil_*.log`.
+- Mantener arquitectura bare-metal y memoria estática mientras los márgenes de CPU, pila (`16 KB`) y RAM (`~531 KiB` libres) sigan holgados.
+- Todo cambio nuevo se valida con `tools/hil_loop.ps1` y se refleja en `docs/` y `README.md`.

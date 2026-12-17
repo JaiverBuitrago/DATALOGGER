@@ -2,264 +2,156 @@
 
 # DATALOGGER
 
-**Registro continuo de datos ambientales multicanal sobre STM32H563**
+**Sistema de adquisición ambiental multi-sensor y multi-transporte sobre STM32H563**
 
-Firmware bare-metal para adquisición RS-232, promediado temporal y almacenamiento CSV en microSD.
+Firmware **bare-metal** de grado industrial (sin RTOS y sin asignación dinámica) para adquisición simultánea por **RS-232, RS-485, USB Host CDC-ACM y Ethernet**, promediado temporal, cola de resiliencia `DataSecurity` y almacenamiento CSV en microSD.
 
 [![MCU](https://img.shields.io/badge/MCU-STM32H563ZITx-03234B)](https://www.st.com/en/microcontrollers-microprocessors/stm32h563zi.html)
 [![Core](https://img.shields.io/badge/Cortex--M33-64%20MHz-1F6FEB)](https://www.st.com/en/microcontrollers-microprocessors/stm32h563zi.html)
-[![RTOS](https://img.shields.io/badge/RTOS-bare--metal-6E7781)](#principios-de-diseño)
-[![C](https://img.shields.io/badge/Lenguaje-C11-00599C?logo=c&logoColor=white)](#)
-[![IDE](https://img.shields.io/badge/IDE-STM32CubeIDE%202.1.1-0B5FA5)](https://www.st.com/en/development-tools/stm32cubeide.html)
-[![Storage](https://img.shields.io/badge/Storage-FatFs%20%2B%20microSD-2EA043)](#almacenamiento)
-[![Estado](https://img.shields.io/badge/Estado-HIL%20validado-brightgreen)](#validación-en-hardware)
+[![RTOS](https://img.shields.io/badge/RTOS-Bare--Metal%20(Cero%20malloc)-6E7781)](#5-principios-de-diseño)
+[![Transport](https://img.shields.io/badge/Transporte-RS232%20%7C%20RS485%20%7C%20USB%20%7C%20ETH-0969DA)](#2-alcances-y-arquitectura)
+[![Storage](https://img.shields.io/badge/Storage-FatFs%20%2B%20DataSecurity-2EA043)](#3-logros-actuales)
+[![Estado](https://img.shields.io/badge/Estado-HIL%20Validado-brightgreen)](#3-logros-actuales)
 
 </div>
 
 ---
 
-## Descripción general
+## 1. Resumen y Objetivo del Proyecto
 
-**DATALOGGER** es el firmware de un registrador de datos de campo pensado para operar de forma
-continua sobre una placa **NUCLEO-H563ZI**. El sistema consulta analizadores y sensores por puertos
-serie, valida y promedia las muestras, y las registra en una microSD con marca de tiempo real
-obtenida de un RTC **DS3231**.
+**DATALOGGER** es el firmware embebido de un registrador de datos ambientales diseñado para operar de forma continua sobre la placa **NUCLEO-H563ZI (STM32H563ZITx)**.
 
-El diseño prioriza la **robustez en campo**: comunicación no bloqueante con DMA, memoria estática,
-recuperación automática de la tarjeta SD y un protocolo de operación seguro (RUN/PAUSE) que permite
-retirar la tarjeta sin corromper datos.
+### Objetivo
+Centralizar la lectura periódica y por streaming de múltiples analizadores de calidad del aire y sensores meteorológicos sobre distintos medios físicos, aplicando validación de rangos, promediado temporal y almacenamiento seguro en tarjeta microSD con marca de tiempo real (**DS3231**), garantizando **cero pérdida de datos** ante extracciones en caliente o fallos de comunicación.
 
-> Estado actual: 5 canales UART de adquisición disponibles en firmware, con el
-> **Thermo 42C** habilitado en `PORT_5` y validado en hardware. El resto de conectividad
-> (RS-485, USB, Ethernet, SDI-12, Bluetooth) forma parte de la proyección del producto.
+### Pilares de diseño
+- **100 % Bare-Metal Cooperativo:** bucle `while(1)` determinista sin RTOS; las interrupciones y DMA solo señalizan banderas.
+- **Memoria 100 % Estática:** cero `malloc` / `calloc` / `free` en drivers, transporte y almacenamiento (`~531 KiB` de RAM libre tras reservar `16 KB` de pila).
+- **Arquitectura Agnóstica:** `PortManager` desacopla el transporte (`PortTransportOps_t`) del protocolo de cada sensor (`SensorDriver_t`).
 
 ---
 
-## Arquitectura en un vistazo
+## 2. Alcances y Arquitectura
+
+El sistema soporta hasta **`TOTAL_PORTS = 10`** puertos lógicos sobre cuatro tecnologías de transporte, orquestados desde `PortManager` y persistidos de forma centralizada por `DataSecurity`:
 
 ```mermaid
 flowchart LR
-    subgraph FIELD["Sensores de campo"]
-        T42C["Thermo 42C<br/>NO · NO2 · NOx"]
-        FUT["RS-232 / RS-485 / SDI-12<br/>(proyección)"]
+    subgraph SENSORS["Sensores y Analizadores"]
+        RS232["5 × RS-232 (PORT_1..PORT_5)<br/>Thermo · API · Partisol · BAM-1020"]
+        RS485["RS-485 Multi-Drop (PORT_485*)<br/>LPUART1 + DE/RE (PF12)"]
+        USB["USB Host CDC-ACM (PORT_USB)<br/>USB_DRD_FS + USBX Standalone"]
+        ETH["Ethernet TCP/UDP (PORT_ETH)<br/>HAL_ETH + LAN8742 + EthTransport"]
     end
 
-    subgraph MCU["STM32H563ZI · 64 MHz"]
-        APP["main.c<br/>máquina RUN / PAUSE"]
-        PM["PortManager<br/>UART + GPDMA"]
-        DRV["ThermoDriver<br/>promedio 60 s + lote CSV"]
-        ST["Storage<br/>FatFs"]
-        RTC["RTC Service<br/>DS3231 · I2C1"]
+    subgraph CORE["STM32H563ZI · Bare-Metal (64 MHz)"]
+        PM["PortManager<br/>PortTransportOps_t · Ping-Pong RX"]
+        DRV["Drivers (SensorDriver_t)<br/>Thermo · API · Partisol · BAM1020"]
+        SEC["DataSecurity<br/>Cola 160 filas · Coalescing · Backoff"]
+        RTC["RTC Service<br/>DS3231 (I2C1)"]
+        ST["Storage<br/>FatFs (SPI1 + GPDMA)"]
     end
 
-    SD[("microSD<br/>SPI1")]
-    PC["PC · COM3<br/>115200 8N1"]
+    SD[("microSD<br/>P<n>_<MODELO>.csv")]
+    PC["Consola COM3<br/>115200 8N1"]
 
-    T42C -->|"RS-232 · 9600 8N1"| PM
-    FUT -.-> PM
-    APP --> PM
+    RS232 --> PM
+    RS485 --> PM
+    USB --> PM
+    ETH --> PM
+    PM <--> DRV
     RTC --> DRV
-    PM -->|"muestras"| DRV
-    DRV -->|"P5_TH42C.csv"| ST
-    ST --> SD
-    MCU -->|"telemetría"| PC
+    DRV --> SEC
+    SEC --> ST --> SD
+    CORE --> PC
 ```
 
-| Capa | Responsabilidad |
-| :--- | :--- |
-| `main.c` | Arranque, estado RUN/PAUSE, LEDs, orquestación del `while(1)` |
-| `PortManager` | Transporte UART + DMA, planificación de comandos, buffers ping-pong |
-| Drivers de sensor | Protocolo, parsing, validación y promediado de cada familia |
-| `Storage` | FatFs, montaje/desmontaje, escritura atómica por lote |
-| `RTC Service` | Hora real cacheada del DS3231, resincronización horaria |
+### Mapa de Puertos e Interfaces (`PortManager`)
 
-Documentación detallada: **[Arquitectura](docs/architecture.md)** ·
-**[PortManager](docs/port-manager.md)** · **[Drivers](docs/drivers.md)** ·
-**[HIL](docs/hil.md)** · **[Roadmap](docs/roadmap.md)**
+| Puerto lógico | Transporte / Periférico | Pines / DMA | Estado en `main.c` |
+| :--- | :--- | :--- | :--- |
+| `PORT_1` | RS-232 (`UART4`) | `PC10`/`PC11` · `GPDMA1_Ch0` | `false` *(referencia de sintaxis)* |
+| `PORT_2` | RS-232 (`UART5`) | `PC12`/`PD2` · `GPDMA1_Ch1` | `true` → `API400A_Driver` |
+| `PORT_3` | RS-232 (`USART6`) | `PG14`/`PG9` · `GPDMA1_Ch2` | `true` → `Thermo42C_Driver` |
+| `PORT_4` | RS-232 (`UART7`) | `PF7`/`PF6` · `GPDMA1_Ch3` | `true` → `Partisol2025_Driver` |
+| `PORT_5` | RS-232 (`UART9`) | `PG1`/`PG0` · `GPDMA1_Ch6` | `true` → `BAM1020_Driver` |
+| `PORT_485` *(+ `_2`, `_3`)* | RS-485 (`LPUART1`) | `PB6`/`PB7` + `PF12` (`DE`) · `GPDMA1_Ch7` | `false` *(base lista)* |
+| `PORT_USB` | USB Host CDC-ACM (`USB_DRD_FS`) | `PA11`/`PA12` (`UX_STANDALONE`) | `false` *(base lista)* |
+| `PORT_ETH` | Ethernet TCP/UDP (`HAL_ETH`) | RMII + PHY `LAN8742` | `false` *(base lista)* |
 
----
-
-## Características
-
-### Adquisición
-- **5 puertos UART** con recepción por DMA y detección de fin de trama por *UART IDLE*.
-- Planificación independiente **por comando** (periodo y timeout propios).
-- Buffers **ping-pong** por comando: sin copias innecesarias ni asignación dinámica.
-- Familia Thermo soportada: **42C, 43C, 48C, 48I, 49C y 49I**.
-
-### Procesamiento
-- Muestreo cada **5 s**, promedio por ventana de **60 s**.
-- Validación por rango físico y tolerancia de ruido de cero.
-- Métrica **`valid_pct`** que refleja la cobertura real de cada ventana.
-- Cálculo de **NO₂ = NOx − NO** en el Thermo 42C.
-
-### Registro
-- Un fichero CSV **por puerto y modelo**: `P5_TH42C.csv`.
-- Escritura en lote de **15 filas** (~15 min): una sola apertura/escritura/cierre.
-- Volcado inmediato al pausar, antes del desmontaje seguro de la tarjeta.
-- Watchdog de presencia de SD y **auto-pausa** si el buffer se llena sin tarjeta.
-
-### Operación
-- Botón **USER** para alternar RUN/PAUSE; LEDs verde/amarillo/rojo de estado.
-- RTC **DS3231** con caché en RAM y resincronización cada hora.
-- Registro de eventos y diagnóstico por consola (`COM3`, 115200 8N1).
+Documentación técnica detallada: **[Arquitectura](docs/architecture.md)** · **[PortManager](docs/port-manager.md)** · **[Drivers](docs/drivers.md)** · **[HIL](docs/hil.md)** · **[Roadmap](docs/roadmap.md)**
 
 ---
 
-## Hardware
+## 3. Logros Actuales
 
-| Elemento | Detalle |
-| :--- | :--- |
-| **MCU** | STM32H563ZITx · Cortex-M33 · 64 MHz · 2 MB Flash · 640 KB RAM |
-| **Placa** | NUCLEO-H563ZI |
-| **Puertos de adquisición** | `PORT_1`→UART4 · `PORT_2`→UART5 · `PORT_3`→USART6 · `PORT_4`→UART7 · `PORT_5`→UART9 |
-| **Consola** | USART3 vía ST-LINK Virtual COM Port · 115200 8N1 |
-| **Almacenamiento** | microSD por SPI1 + GPDMA · FatFs |
-| **RTC** | DS3231 por I2C1 |
-| **Interfaz de usuario** | Botón USER (EXTI) · LEDs verde, amarillo y rojo |
+### A. Familias de Sensores Implementadas (`Drivers/Sensors/`)
+- **Thermo Scientific Serie C/i (`ThermoDriver`):** 42C (`NO`/`NO2`/`NOx`), 43C (`SO2`), 48C/48I (`CO`), 49C/49I (`O3`), con muestreo cada 5 s, promedio por ventana de 60 s, métrica `valid_pct` e IDs configurables (`ThermoDriver_SetPortDeviceId`) para multi-drop.
+- **Teledyne API (`APIDriver`):** 100A/100E, 200A/200E, 300E, 400A/400E, T300 y T400, con promediado y validación de ID de nodo configurable (`APIDriver_SetPortDeviceId`).
+- **Partisol 2025 (`PartisolDriver`):** adquisición por streaming continuo (`continuous_rx = 1U`) de 12 canales PRC sin TX bloqueante — **validado en HIL**.
+- **Met One BAM-1020 (`BAM1020Driver`):** Terminal Mode no bloqueante (`0x0D x 3` → `'*'`, consulta `'3\r'`), parsing `strtof`, re-handshake automático ante timeouts y volcado en pausa — **validado en HIL (3 ciclos `RUN/PAUSE/SD`)**.
 
-> `PORT_5` es el puerto habilitado por defecto en `Core/Src/main.c` (`portConfiguration[]`).
-> Los puertos `PORT_1`…`PORT_4` quedan libres para nuevos sensores.
+### B. Persistencia y Seguridad de Datos (`DataSecurity` + `Storage`)
+- **Cola única centralizada (`160` filas):** todos los drivers encolan en RAM mediante `DataSecurity_EnqueueCsv()` (con retorno `bool`).
+- **Coalescing por fichero:** agrupa filas pendientes del mismo sensor en bloques de hasta `1152 B` para minimizar escrituras `f_open`/`f_write`/`f_close` en la microSD (`P<puerto>_<MODELO>.csv`).
+- **Resiliencia ante extracción en caliente:** watchdog CMD58 cada 5 s, reintentos con backoff exponencial sin descartar filas, `ForceFlushAllDrivers()` al pausar y desmontaje seguro (`[SD] Safe to remove (unmounted)`).
+
+### C. Infraestructura Multi-Transporte Lista (`PortTransportOps_t`)
+- **RS-485 (`PORT_485*`):** control automático de dirección `DE`/`/RE` (`PF12`) en `USART_ISR_TC`, modo `RX_ONLY` para streaming y arbitraje multi-drop con guarda de `30 ms`.
+- **USB Host CDC-ACM (`PORT_USB`):** pila `USBX UX_STANDALONE` con pool estático de 16 KB, ring buffers protegidos por `PRIMASK` y `SET_LINE_CODING` no bloqueante en EP0.
+- **Ethernet (`PORT_ETH`):** `HAL_ETH` + `LAN8742` + mini-motor bare-metal `EthTransport` (IPv4, ARP, ICMP Echo/ping, UDP y TCP cliente) con recuperación automática ante `HAL_ETH_STATE_ERROR`.
+
+### D. Ecosistema de Simulación y Pruebas HIL (`ZProbe/` + `tools/`)
+- Simuladores Python con `--self-test` offline: `Thermo.py`, `API.py`, `Partisol.py`, `BAM1020.py` (`8/8 PASS`) y `EthSensorSim.py` (TCP/UDP loopback).
+- Script unificado `tools/hil_loop.ps1` para compilación (`0 errors, 0 warnings`), flasheo SWD, monitoreo `COM3` y depuración `debug-crash`.
 
 ---
 
-## Estructura del repositorio
+## 4. Estructura del Repositorio y Puesta en Marcha
 
 ```text
 DATALOGGER/
 ├── Core/
-│   ├── Inc/                  Cabeceras de aplicación, HAL MSP y PortManager
-│   └── Src/
-│       ├── main.c            Arranque, RUN/PAUSE, LEDs y bucle principal
-│       ├── PortManager.c     Transporte UART + GPDMA y planificación
-│       └── ...
+│   ├── Inc/                  main.h, PortManager.h, UsbTransport.h, EthTransport.h, ux_user.h
+│   └── Src/                  main.c, PortManager.c, UsbTransport.c, EthTransport.c, stm32h5xx_it.c
 ├── Drivers/
+│   ├── Sensors/              SensorDriver.h, ThermoDriver, APIDriver, PartisolDriver, BAM1020Driver
+│   ├── STORAGE/              data_security.c/.h, storage.c/.h
+│   ├── SD_SPI/ · FatFs/      Driver microSD por SPI1 + sistema de archivos FAT
 │   ├── RTC_I2C/              DS3231 + servicio de hora cacheada
-│   ├── SD_SPI/               Driver de bajo nivel de la microSD
-│   ├── STORAGE/              FatFs, montaje y API de ficheros
-│   ├── Sensors/
-│   │   ├── Inc/              SensorDriver.h, ThermoDriver.h
-│   │   └── Src/              ThermoDriver.c
-│   ├── BSP/                  Soporte de la NUCLEO-H563ZI
-│   ├── FatFs/                Sistema de ficheros
-│   └── STM32H5xx_HAL_Driver/ HAL de ST
-├── ZProbe/
-│   └── Thermo.py             Simulador persistente del analizador (COM5)
-├── tools/
-│   ├── hil_loop.ps1          Build, flash, monitor y captura de fallos
-│   └── serial_monitor.py     Captura de COM3 con marcas de tiempo
-├── docs/                     Documentación técnica
-├── DATALOGGER.ioc            Proyecto CubeMX
-└── STM32H563ZITX_FLASH.ld    Enlazador
+│   └── BSP/ · STM32H5xx_HAL_Driver/
+├── Middlewares/ST/usbx/      USBX Standalone (Host CDC-ACM)
+├── ZProbe/                   Thermo.py, API.py, Partisol.py, BAM1020.py, EthSensorSim.py
+├── tools/                    hil_loop.ps1, serial_monitor.py
+└── docs/                     architecture.md, port-manager.md, drivers.md, hil.md, roadmap.md
 ```
 
----
-
-## Puesta en marcha
-
-### Requisitos
-
-- **STM32CubeIDE 2.1.1** (toolchain GNU Arm 14.3) y STM32CubeProgrammer.
-- **Python 3** con `pyserial` para el simulador y el monitor serie.
-- Adaptador **USB-RS232** para el sensor o el simulador.
-
-### Compilar y flashear
+### Comandos principales
 
 ```powershell
-# Compilar
+# Compilar firmware (STM32CubeIDE headless)
 powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action build
 
-# Compilar, flashear y escuchar telemetría 15 s
-powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action run -ListenSeconds 15
-```
+# Compilar, flashear Nucleo-H563ZI y escuchar telemetría COM3
+powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action run -ListenSeconds 25
 
-### Operación en caliente
-
-```powershell
-# Solo escuchar COM3 (sin recompilar ni flashear)
+# Monitorear COM3 en caliente sin recompilar
 powershell -ExecutionPolicy Bypass -File tools/hil_loop.ps1 -Action monitor -ListenSeconds 60 -LogFile session.log
+
+# Self-tests offline de simuladores
+python ZProbe/BAM1020.py --self-test
+python ZProbe/Thermo.py --id 43 --multi-drop --self-test
+python ZProbe/API.py --id 123 --multi-drop --self-test
+python ZProbe/Partisol.py --self-test
+python ZProbe/EthSensorSim.py --self-test
 ```
 
-### Simulador de sensor
-
-```powershell
-# Dejar corriendo en segundo plano; no reiniciar durante una prueba
-python ZProbe/Thermo.py
-```
-
-El simulador escucha en `COM5` y responde a los comandos de los modelos Thermo soportados.
-El protocolo completo está en **[docs/drivers.md](docs/drivers.md)**.
-
 ---
 
-## Formato de datos
+## 5. Principios de Diseño y Créditos
 
-Cada puerto y modelo genera su propio fichero:
+- **Bare-metal determinista:** sin RTOS, sin `HAL_Delay()` en rutas de adquisición y sin asignación dinámica.
+- **CubeMX-safe:** todas las extensiones viven dentro de bloques `/* USER CODE BEGIN ... */` y `/* USER CODE END ... */`.
+- **Integridad de datos:** la tarjeta microSD solo se desmonta cuando la cola de `DataSecurity` queda vacía.
 
-```text
-P5_TH42C.csv
-timestamp,NO,NO2,NOX,unit,valid_pct
-2026-12-03 15:53:41,4.386,2.307,4.937,ppb,1.000
-2026-12-03 15:54:41,5.294,0.619,2.943,ppb,1.000
-```
-
-| Columna | Descripción |
-| :--- | :--- |
-| `timestamp` | Fecha y hora real del cierre de ventana (`YYYY-MM-DD HH:MM:SS`) |
-| gas(es) | Promedio de la ventana de 60 s en `ppb` |
-| `unit` | Unidad de la medida |
-| `valid_pct` | Fracción de muestras válidas de la ventana (`0.000`–`1.000`) |
-
----
-
-## Validación en hardware
-
-El proyecto se valida con un bucle **Hardware-in-the-Loop** documentado en
-**[docs/hil.md](docs/hil.md)**:
-
-| Prueba | Evidencia esperada |
-| :--- | :--- |
-| Lote automático | `[THERMO] written P5_TH42C.csv rows=15 bytes=735 total=15` |
-| Pausa + volcado | `[STATE] RUN -> PAUSE` → `written ... rows=N` → `[SD] Safe to remove (unmounted)` |
-| Reanudación | `[STATE] PAUSE -> RUN (remount OK)` |
-| Extracción en caliente | `[THERMO] SD removed (pending=N)` y recuperación al reinsertar |
-
----
-
-## Conectividad objetivo
-
-| Interfaz | Estado | Notas |
-| :--- | :---: | :--- |
-| 5 × RS-232 | ✅ | 5 UART con DMA; `PORT_5` validado con Thermo 42C |
-| microSD | ✅ | SPI1 + FatFs, hot-plug seguro |
-| RTC | ✅ | DS3231 por I2C |
-| 1 × RS-485 | 🚧 | Transceptor externo + control de dirección |
-| 1 × USB | 🚧 | Device CDC/MSC sobre USB FS |
-| 1 × Ethernet | 🚧 | MAC + PHY externo, pila LwIP |
-| 1 × SDI-12 | 🚧 | Interfaz single-wire a 1200 baudios |
-| Bluetooth | 🚧 | Módulo externo UART/SPI |
-| WiFi / LoRa | 🔭 | Expansión por SPI/UART |
-| Sensores analógicos | 🔭 | Expansión por ADC |
-
-Detalle y fases en **[docs/roadmap.md](docs/roadmap.md)**.
-
----
-
-## Principios de diseño
-
-- **Bare-metal, sin RTOS:** `while(1)` cooperativo; las ISR solo señalizan.
-- **Cero asignación dinámica:** todos los buffers son estáticos y acotados.
-- **Diseñar para el caso real:** se añade complejidad solo cuando una limitación medida lo exige.
-- **Código CubeMX intocable:** los cambios viven dentro de los bloques `USER CODE`.
-- **Operación segura:** la SD solo se desmonta cuando no quedan datos pendientes.
-
----
-
-## Licencia y créditos
-
-El código generado por STM32CubeMX se rige por los términos de STMicroelectronics incluidos con
-el paquete. El código de aplicación de este repositorio no declara todavía una licencia de
-distribución; consulta con el autor antes de reutilizarlo fuera del proyecto.
-
-Desarrollado para el monitoreo ambiental continuo con analizadores Thermo Scientific y sensores
-de campo.
+*El código generado por STM32CubeMX se rige por los términos de STMicroelectronics. Desarrollado para monitoreo ambiental continuo multi-sensor sobre STM32H563ZI.*
