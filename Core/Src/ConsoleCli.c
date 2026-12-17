@@ -1,0 +1,527 @@
+#include "ConsoleCli.h"
+
+#include "AppConfig.h"
+#include "AppCore.h"
+#include "DriverCatalog.h"
+#include "PortManager.h"
+
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* =========================================================
+ * Buffers estaticos (cero asignacion dinamica)
+ * ========================================================= */
+
+#define CLI_RX_BUF_SIZE     128U
+#define CLI_LINE_BUF_SIZE   96U
+#define CLI_MAX_ARGS        6U
+
+static UART_HandleTypeDef *s_cliUart = NULL;
+
+static uint8_t           s_rxBuf[CLI_RX_BUF_SIZE];
+static volatile uint16_t s_rxHead = 0U;
+static volatile uint16_t s_rxTail = 0U;
+
+static char     s_lineBuf[CLI_LINE_BUF_SIZE];
+static uint16_t s_lineLen = 0U;
+static bool     s_lineOverflow = false;
+
+/* =========================================================
+ * Helpers privados
+ * ========================================================= */
+
+static bool Cli_StrCaseEq(const char *a, const char *b)
+{
+    if ((a == NULL) || (b == NULL))
+    {
+        return false;
+    }
+
+    while ((*a != '\0') && (*b != '\0'))
+    {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+        {
+            return false;
+        }
+        a++;
+        b++;
+    }
+
+    return (*a == '\0') && (*b == '\0');
+}
+
+static bool Cli_PopByte(uint8_t *out)
+{
+    if (s_rxHead == s_rxTail)
+    {
+        return false;
+    }
+
+    *out = s_rxBuf[s_rxTail];
+    s_rxTail = (uint16_t)((s_rxTail + 1U) % CLI_RX_BUF_SIZE);
+    return true;
+}
+
+static const char *Cli_PortName(PortIndex_t port)
+{
+    switch (port)
+    {
+        case PORT_1:     return "P1";
+        case PORT_2:     return "P2";
+        case PORT_3:     return "P3";
+        case PORT_4:     return "P4";
+        case PORT_5:     return "P5";
+        case PORT_485:   return "485_1";
+        case PORT_485_2: return "485_2";
+        case PORT_485_3: return "485_3";
+        case PORT_USB:   return "USB";
+        case PORT_ETH:   return "ETH";
+        default:         return "?";
+    }
+}
+
+static const char *Cli_ModeName(PortTransportMode_t mode)
+{
+    switch (mode)
+    {
+        case PORT_MODE_RS232:         return "RS232";
+        case PORT_MODE_RS485_GPIO_DE: return "RS485_DE";
+        case PORT_MODE_RS485_RX_ONLY: return "RS485_RX";
+        case PORT_MODE_USB_CDC:       return "USB_CDC";
+        case PORT_MODE_ETH_TCP:       return "ETH_TCP";
+        case PORT_MODE_ETH_UDP:       return "ETH_UDP";
+        default:                      return "?";
+    }
+}
+
+static bool Cli_ParsePort(const char *arg, PortIndex_t *outPort)
+{
+    if ((arg == NULL) || (outPort == NULL))
+    {
+        return false;
+    }
+
+    if (Cli_StrCaseEq(arg, "p1") || Cli_StrCaseEq(arg, "1") || Cli_StrCaseEq(arg, "0"))
+    {
+        *outPort = PORT_1;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "p2") || Cli_StrCaseEq(arg, "2"))
+    {
+        *outPort = PORT_2;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "p3") || Cli_StrCaseEq(arg, "3"))
+    {
+        *outPort = PORT_3;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "p4") || Cli_StrCaseEq(arg, "4"))
+    {
+        *outPort = PORT_4;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "p5") || Cli_StrCaseEq(arg, "5"))
+    {
+        *outPort = PORT_5;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "485") || Cli_StrCaseEq(arg, "485_1"))
+    {
+        *outPort = PORT_485;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "485_2") || Cli_StrCaseEq(arg, "6"))
+    {
+        *outPort = PORT_485_2;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "485_3") || Cli_StrCaseEq(arg, "7"))
+    {
+        *outPort = PORT_485_3;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "usb") || Cli_StrCaseEq(arg, "8"))
+    {
+        *outPort = PORT_USB;
+        return true;
+    }
+    if (Cli_StrCaseEq(arg, "eth") || Cli_StrCaseEq(arg, "9"))
+    {
+        *outPort = PORT_ETH;
+        return true;
+    }
+
+    return false;
+}
+
+static void Cli_CmdHelp(void)
+{
+    printf("[CLI] Commands:\r\n");
+    printf("  help                          - Show this help\r\n");
+    printf("  status                        - Show RUN/PAUSE, SD, active ports\r\n");
+    printf("  drivers                       - List available sensor drivers\r\n");
+    printf("  port list                     - List all port assignments (0..9)\r\n");
+    printf("  port set <p> <drv|off> [id]   - Assign driver (e.g. P1 th42c 42) or disable\r\n");
+    printf("  cfg save                      - Save current config to NVM\r\n");
+    printf("  cfg load                      - Reload config from NVM and apply\r\n");
+    printf("  cfg reset                     - Reset defaults, save to NVM and apply\r\n");
+    printf("  acq run | acq pause           - Start or pause acquisition\r\n");
+}
+
+static void Cli_CmdStatus(void)
+{
+    printf("[CLI] state=%s sd=%s activePorts=%u\r\n",
+           AppCore_IsAcquisitionActive() ? "RUN" : "PAUSE",
+           AppCore_IsSdReady() ? "READY" : "NOT_READY",
+           (unsigned int)PortManager_GetActivePortCount());
+}
+
+static void Cli_CmdDrivers(void)
+{
+    uint16_t count = DriverCatalog_GetCount();
+    printf("[CLI] Drivers (%u):\r\n", (unsigned int)count);
+
+    for (uint16_t i = 0U; i < count; i++)
+    {
+        const DriverCatalogEntry_t *entry = DriverCatalog_GetByIndex(i);
+        if (entry != NULL)
+        {
+            printf("  %-8s | %-13s | defaultId=%u\r\n",
+                   entry->cliKey,
+                   entry->shortName,
+                   (unsigned int)entry->defaultNodeId);
+        }
+    }
+}
+
+static void Cli_CmdPortList(void)
+{
+    const AppConfig_t *cfg = AppConfig_Get();
+    if (cfg == NULL)
+    {
+        printf("[CLI] ERR config unavailable\r\n");
+        return;
+    }
+
+    printf("[CLI] Ports (0..%u):\r\n", (unsigned int)(TOTAL_PORTS - 1U));
+
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        const AppPortConfig_t *pc = &cfg->ports[i];
+        PortStatusSnapshot_t snap;
+        bool hasSnap = PortManager_GetPortSnapshot((PortIndex_t)i, &snap);
+
+        const DriverCatalogEntry_t *entry = DriverCatalog_GetEntry(pc->driverId);
+        const char *drvName = (pc->active && (entry != NULL)) ? entry->shortName : "-";
+
+        uint16_t effectiveId = 0U;
+        if (pc->active && (entry != NULL))
+        {
+            effectiveId = pc->useCustomNodeId ? pc->nodeId : entry->defaultNodeId;
+        }
+
+        bool activeNow = pc->active && (!hasSnap || snap.active);
+
+        printf("  [%u] %-5s | %-3s | %-13s | %-8s | id=%u\r\n",
+               (unsigned int)i,
+               Cli_PortName((PortIndex_t)i),
+               activeNow ? "ON" : "OFF",
+               drvName,
+               Cli_ModeName(pc->transportMode),
+               (unsigned int)effectiveId);
+    }
+}
+
+static void Cli_CmdPortSet(int argc, char *argv[])
+{
+    if (argc < 4)
+    {
+        printf("[CLI] ERR usage: port set <p> <drv|off> [id]\r\n");
+        return;
+    }
+
+    PortIndex_t portIdx = PORT_1;
+    if (!Cli_ParsePort(argv[2], &portIdx))
+    {
+        printf("[CLI] ERR invalid port '%s' (use 1..5, P1..P5, 485, 485_2, 485_3, USB, ETH)\r\n",
+               argv[2]);
+        return;
+    }
+
+    AppPortConfig_t cfg;
+    if (!AppConfig_GetPort(portIdx, &cfg))
+    {
+        printf("[CLI] ERR cannot read port %u\r\n", (unsigned int)portIdx);
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[3], "off") || Cli_StrCaseEq(argv[3], "none"))
+    {
+        cfg.active          = false;
+        cfg.driverId        = DRIVER_ID_NONE;
+        cfg.nodeId          = 0U;
+        cfg.useCustomNodeId = false;
+    }
+    else
+    {
+        DriverId_t drvId = DriverCatalog_FindByName(argv[3]);
+        if (drvId == DRIVER_ID_NONE)
+        {
+            printf("[CLI] ERR unknown driver '%s' (type 'drivers')\r\n", argv[3]);
+            return;
+        }
+
+        cfg.active   = true;
+        cfg.driverId = drvId;
+
+        if (argc >= 5)
+        {
+            char *endPtr = NULL;
+            unsigned long parsedId = strtoul(argv[4], &endPtr, 10);
+            if ((argv[4][0] == '\0') || (endPtr == argv[4]) || (*endPtr != '\0') || (parsedId > 0xFFFFUL))
+            {
+                printf("[CLI] ERR invalid nodeId '%s'\r\n", argv[4]);
+                return;
+            }
+
+            cfg.nodeId          = (uint16_t)parsedId;
+            cfg.useCustomNodeId = true;
+        }
+        else
+        {
+            cfg.nodeId          = 0U;
+            cfg.useCustomNodeId = false;
+        }
+    }
+
+    if (!AppConfig_SetPort(portIdx, &cfg))
+    {
+        printf("[CLI] ERR incompatible driver/mode for port %s\r\n", Cli_PortName(portIdx));
+        return;
+    }
+
+    AppCore_ApplyConfig();
+
+    if (cfg.active)
+    {
+        printf("[CLI] OK port=%s driver=%s\r\n",
+               Cli_PortName(portIdx),
+               DriverCatalog_GetShortName(cfg.driverId));
+    }
+    else
+    {
+        printf("[CLI] OK port=%s OFF\r\n", Cli_PortName(portIdx));
+    }
+}
+
+static void Cli_ExecuteLine(char *line)
+{
+    char *argv[CLI_MAX_ARGS];
+    int argc = 0;
+    char *savePtr = NULL;
+
+    char *tok = strtok_r(line, " \t", &savePtr);
+    while ((tok != NULL) && (argc < (int)CLI_MAX_ARGS))
+    {
+        argv[argc++] = tok;
+        tok = strtok_r(NULL, " \t", &savePtr);
+    }
+
+    if (argc == 0)
+    {
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[0], "help") || Cli_StrCaseEq(argv[0], "?"))
+    {
+        Cli_CmdHelp();
+    }
+    else if (Cli_StrCaseEq(argv[0], "status"))
+    {
+        Cli_CmdStatus();
+    }
+    else if (Cli_StrCaseEq(argv[0], "drivers"))
+    {
+        Cli_CmdDrivers();
+    }
+    else if (Cli_StrCaseEq(argv[0], "port"))
+    {
+        if (argc < 2)
+        {
+            printf("[CLI] ERR usage: port <list|set ...>\r\n");
+        }
+        else if (Cli_StrCaseEq(argv[1], "list"))
+        {
+            Cli_CmdPortList();
+        }
+        else if (Cli_StrCaseEq(argv[1], "set"))
+        {
+            Cli_CmdPortSet(argc, argv);
+        }
+        else
+        {
+            printf("[CLI] ERR unknown port subcommand '%s'\r\n", argv[1]);
+        }
+    }
+    else if (Cli_StrCaseEq(argv[0], "cfg"))
+    {
+        if (argc < 2)
+        {
+            printf("[CLI] ERR usage: cfg <save|load|reset>\r\n");
+        }
+        else if (Cli_StrCaseEq(argv[1], "save"))
+        {
+            printf("[CLI] %s\r\n", AppConfig_SaveToNvm() ? "OK config saved" : "ERR save failed");
+        }
+        else if (Cli_StrCaseEq(argv[1], "load"))
+        {
+            AppConfig_Init();
+            AppCore_ApplyConfig();
+            printf("[CLI] OK config loaded\r\n");
+        }
+        else if (Cli_StrCaseEq(argv[1], "reset"))
+        {
+            bool saved = AppConfig_ResetToDefaultsAndSave();
+            AppCore_ApplyConfig();
+            printf("[CLI] %s\r\n", saved ? "OK defaults restored and saved" : "ERR defaults applied, save failed");
+        }
+        else
+        {
+            printf("[CLI] ERR unknown cfg subcommand '%s'\r\n", argv[1]);
+        }
+    }
+    else if (Cli_StrCaseEq(argv[0], "acq"))
+    {
+        if (argc < 2)
+        {
+            printf("[CLI] ERR usage: acq <run|pause>\r\n");
+        }
+        else if (Cli_StrCaseEq(argv[1], "run"))
+        {
+            AppCore_RequestRunState(true);
+            printf("[CLI] OK acq=RUN\r\n");
+        }
+        else if (Cli_StrCaseEq(argv[1], "pause"))
+        {
+            AppCore_RequestRunState(false);
+            printf("[CLI] OK acq=PAUSE\r\n");
+        }
+        else
+        {
+            printf("[CLI] ERR unknown acq subcommand '%s'\r\n", argv[1]);
+        }
+    }
+    else
+    {
+        printf("[CLI] ERR unknown command '%s' (type 'help')\r\n", argv[0]);
+    }
+}
+
+/* =========================================================
+ * API publica
+ * ========================================================= */
+
+void ConsoleCli_Init(UART_HandleTypeDef *huart)
+{
+    if ((huart == NULL) || (huart->Instance == NULL))
+    {
+        return;
+    }
+
+    s_cliUart      = huart;
+    s_rxHead       = 0U;
+    s_rxTail       = 0U;
+    s_lineLen      = 0U;
+    s_lineOverflow = false;
+
+    WRITE_REG(huart->Instance->ICR,
+              USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF);
+
+    __HAL_UART_ENABLE_IT(huart, UART_IT_RXNE);
+
+    if (huart->Instance == USART3)
+    {
+        HAL_NVIC_SetPriority(USART3_IRQn, 5U, 0U);
+        HAL_NVIC_EnableIRQ(USART3_IRQn);
+    }
+
+    printf("[CLI] Ready (type 'help')\r\n");
+}
+
+void ConsoleCli_UartIrqHandler(void)
+{
+    if ((s_cliUart == NULL) || (s_cliUart->Instance == NULL))
+    {
+        return;
+    }
+
+    USART_TypeDef *usart = s_cliUart->Instance;
+    uint32_t isr = READ_REG(usart->ISR);
+
+    while ((isr & USART_ISR_RXNE_RXFNE) != 0U)
+    {
+        uint8_t ch = (uint8_t)(READ_REG(usart->RDR) & 0xFFU);
+        uint16_t next = (uint16_t)((s_rxHead + 1U) % CLI_RX_BUF_SIZE);
+
+        if (next != s_rxTail)
+        {
+            s_rxBuf[s_rxHead] = ch;
+            s_rxHead = next;
+        }
+
+        isr = READ_REG(usart->ISR);
+    }
+
+    if ((isr & (USART_ISR_ORE | USART_ISR_FE | USART_ISR_NE | USART_ISR_PE)) != 0U)
+    {
+        WRITE_REG(usart->ICR,
+                  USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF);
+    }
+}
+
+void ConsoleCli_Process(void)
+{
+    uint8_t ch = 0U;
+
+    while (Cli_PopByte(&ch))
+    {
+        if ((ch == (uint8_t)'\r') || (ch == (uint8_t)'\n'))
+        {
+            if (s_lineOverflow)
+            {
+                s_lineLen      = 0U;
+                s_lineOverflow = false;
+                printf("[CLI] ERR line too long\r\n");
+            }
+            else if (s_lineLen > 0U)
+            {
+                s_lineBuf[s_lineLen] = '\0';
+                Cli_ExecuteLine(s_lineBuf);
+                s_lineLen = 0U;
+            }
+        }
+        else if ((ch == 0x08U) || (ch == 0x7FU))
+        {
+            if (!s_lineOverflow && (s_lineLen > 0U))
+            {
+                s_lineLen--;
+            }
+        }
+        else if ((ch >= 0x20U) && (ch <= 0x7EU))
+        {
+            if (s_lineLen < (CLI_LINE_BUF_SIZE - 1U))
+            {
+                s_lineBuf[s_lineLen++] = (char)ch;
+            }
+            else
+            {
+                s_lineOverflow = true;
+            }
+        }
+    }
+}

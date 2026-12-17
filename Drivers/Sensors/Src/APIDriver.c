@@ -1673,6 +1673,8 @@ const SensorDriver_t API400A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api400a_commands) / sizeof(api400a_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1686,6 +1688,8 @@ const SensorDriver_t API400E_Driver =
     .commandCount = (uint16_t)(
         sizeof(api400e_commands) / sizeof(api400e_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1699,6 +1703,8 @@ const SensorDriver_t API100A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api100a_commands) / sizeof(api100a_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1712,6 +1718,8 @@ const SensorDriver_t API201A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api201a_commands) / sizeof(api201a_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1725,6 +1733,8 @@ const SensorDriver_t API300EU_Driver =
     .commandCount = (uint16_t)(
         sizeof(api300eu_commands) / sizeof(api300eu_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1738,6 +1748,8 @@ const SensorDriver_t API300E_Driver =
     .commandCount = (uint16_t)(
         sizeof(api300e_commands) / sizeof(api300e_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1751,6 +1763,8 @@ const SensorDriver_t API200E_Driver =
     .commandCount = (uint16_t)(
         sizeof(api200e_commands) / sizeof(api200e_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1764,6 +1778,8 @@ const SensorDriver_t API200EU_Driver =
     .commandCount = (uint16_t)(
         sizeof(api200eu_commands) / sizeof(api200eu_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };
@@ -1777,6 +1793,8 @@ const SensorDriver_t API101A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api101a_commands) / sizeof(api101a_commands[0])
     ),
+    .Init       = APIDriver_Init,
+    .Tick       = APIDriver_Tick,
     .ForceFlush = APIDriver_ForceFlush,
     .GetTxData  = Api_GetTxData
 };

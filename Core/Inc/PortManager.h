@@ -64,6 +64,16 @@ typedef struct
 
 } PortEthEndpoint_t;
 
+typedef struct
+{
+    bool                  active;
+    const SensorDriver_t *driver;
+    PortTransportMode_t   transportMode;
+    uint8_t               state;
+    bool                  isError;
+
+} PortStatusSnapshot_t;
+
 
 /* =========================================================
  * Funciones públicas
@@ -95,6 +105,15 @@ bool PortManager_RegisterPort(
 void PortManager_OnResume(void);
 
 void PortManager_OnPause(void);
+
+void PortManager_ResetAll(void);
+
+uint8_t PortManager_GetActivePortCount(void);
+
+bool PortManager_GetPortSnapshot(
+    PortIndex_t port,
+    PortStatusSnapshot_t *out
+);
 
 void PortManager_Process(void);
 

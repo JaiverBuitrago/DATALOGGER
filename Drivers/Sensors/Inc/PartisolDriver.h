@@ -42,5 +42,6 @@ void PartisolDriver_ForceFlush(void);
 void PartisolDriver_Tick(void);
 
 const PartisolDriver_Diagnostics_t *PartisolDriver_GetDiagnostics(void);
+const PartisolDriver_Diagnostics_t *PartisolDriver_GetPortDiagnostics(uint8_t port);
 
 #endif /* PARTISOL_DRIVER_H */

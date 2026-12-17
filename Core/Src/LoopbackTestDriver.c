@@ -140,5 +140,7 @@ const SensorDriver_t LoopbackTestDriver =
     .commands = loopbackCommands,
     .commandCount = (uint16_t)(
         sizeof(loopbackCommands) / sizeof(loopbackCommands[0])
-    )
+    ),
+    .Init = NULL,
+    .Tick = NULL
 };

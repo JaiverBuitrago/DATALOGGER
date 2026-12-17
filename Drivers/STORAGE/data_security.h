@@ -90,6 +90,7 @@ void DataSecurity_ForceFlushAllDrivers(void);
  * Llamar una vez por cada puerto activo (main.c / PortManager).
  * ------------------------------------------------------- */
 void DataSecurity_RegisterDriverRef(const SensorDriver_t *drv);
+void DataSecurity_ClearDriverRefs(void);
 
 /* -------------------------------------------------------
  * Consultas de estado usadas por main.c.

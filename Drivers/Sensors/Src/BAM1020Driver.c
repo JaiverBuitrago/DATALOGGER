@@ -782,6 +782,8 @@ const SensorDriver_t BAM1020_Driver =
     .commandCount = (uint16_t)(
         sizeof(bam1020_commands) / sizeof(bam1020_commands[0])
     ),
+    .Init = BAM1020Driver_Init,
+    .Tick = BAM1020Driver_Tick,
     .ForceFlush = BAM1020Driver_ForceFlush,
     .IsCommandEnabled = BAM1020_IsCommandEnabled,
     .OnCommandError = BAM1020_OnCommandError

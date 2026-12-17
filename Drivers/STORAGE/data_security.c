@@ -690,6 +690,12 @@ void DataSecurity_RegisterDriverRef(const SensorDriver_t *drv)
     }
 }
 
+void DataSecurity_ClearDriverRefs(void)
+{
+    memset(driverRefs, 0, sizeof(driverRefs));
+    driverRefCount = 0U;
+}
+
 /* =========================================================
  * Getters de estado. main.c los usa para LEDs y flujo RUN/PAUSE.
  * ------------------------------------------------------- */

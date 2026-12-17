@@ -21,23 +21,8 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdio.h>
-
-#include "PortManager.h"
-#include "LoopbackTestDriver.h"
-#include "storage.h"
-#include "ThermoDriver.h"
-#include "APIDriver.h"
-#include "PartisolDriver.h"
-#include "BAM1020Driver.h"
-#include "data_security.h"
-#include "ff.h"
-#include "rtc_service.h"
-#include "ux_api.h"
-#include "UsbTransport.h"
-#include "EthTransport.h"
+#include "AppCore.h"
+#include "ConsoleCli.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -47,9 +32,6 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define BUTTON_DEBOUNCE_MS    200U
-#define HIL_AUTO_START        1
-#define USBX_BYTE_POOL_SIZE   (16U * 1024U)
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -85,37 +67,7 @@ HCD_HandleTypeDef hhcd_USB_DRD_FS;
 ETH_HandleTypeDef heth;
 ETH_DMADescTypeDef DMARxDscrTab[ETH_RX_DESC_CNT] __attribute__((aligned(4)));
 ETH_DMADescTypeDef DMATxDscrTab[ETH_TX_DESC_CNT] __attribute__((aligned(4)));
-static uint8_t ux_byte_pool_buffer[USBX_BYTE_POOL_SIZE] __attribute__((aligned(4)));
 volatile uint8_t sd_dma_done = 0;
-/* Estado de control de adquisición por botón */
-#if HIL_AUTO_START
-static bool sdReady = true;
-static volatile bool acquisitionActive = true;
-#else
-static bool sdReady = false;
-static volatile bool acquisitionActive = false;
-#endif
-static volatile uint32_t lastButtonPressTick = 0U;
-
-typedef struct
-{
-    PortIndex_t port;
-    bool active;
-    const SensorDriver_t *driver;
-
-} PortConfiguration_t;
-
-static const PortConfiguration_t portConfiguration[] =
-{
-    {PORT_1, false, NULL},                  /* Referencia: {PORT_1, true, &API400A_Driver} */
-    {PORT_2, true, &API400A_Driver},
-    {PORT_3, true, &Thermo42C_Driver},
-    {PORT_4, true, &Partisol2025_Driver},
-    {PORT_5, true, &BAM1020_Driver},
-    {PORT_485, false, NULL},                 /* Referencia RS-485: {PORT_485, true, &Thermo48C_Driver} */
-    {PORT_USB, false, NULL},                 /* Referencia USB Host CDC: {PORT_USB, true, &Thermo42C_Driver} */
-    {PORT_ETH, false, NULL}                  /* Referencia ETH TCP: {PORT_ETH, true, &Thermo42C_Driver} */
-};
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -136,53 +88,10 @@ static void MX_LPUART1_Init(void);
 static void MX_USB_Clock_Init(void);
 static void MX_USB_HCD_Init(void);
 static void MX_ETH_Init(void);
-static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-DWORD get_fattime(void)
-{
-    Storage_DateTime_t dt;
-
-    if (!Storage_GetDateTime(&dt))
-    {
-        /* Fallback válido para FatFs (1980-01-01 00:00:00) */
-        return ((DWORD)0U << 25) | ((DWORD)1U << 21) | ((DWORD)1U << 16);
-    }
-
-    uint32_t year = (dt.year >= 1980U) ? (dt.year - 1980U) : 0U;
-
-    return ((DWORD)year << 25) |
-           ((DWORD)dt.month << 21) |
-           ((DWORD)dt.day << 16) |
-           ((DWORD)dt.hours << 11) |
-           ((DWORD)dt.minutes << 5) |
-           ((DWORD)(dt.seconds >> 1));
-}
-
-static void UpdateSystemStatusLeds(bool isRunning, bool isSdOk)
-{
-	if (isSdOk)
-	{
-		BSP_LED_Off(LED_RED);
-	}
-	else
-	{
-		BSP_LED_On(LED_RED);
-	}
-
-    if (isRunning)
-    {
-        BSP_LED_On(LED_GREEN);
-        BSP_LED_Off(LED_YELLOW);
-    }
-    else
-    {
-        BSP_LED_Off(LED_GREEN);
-        BSP_LED_On(LED_YELLOW);
-    }
-}
 /* USER CODE END 0 */
 
 /**
@@ -231,10 +140,6 @@ int main(void)
   MX_LPUART1_Init();
   MX_USB_HCD_Init();
   MX_ETH_Init();
-  if (ux_system_initialize(ux_byte_pool_buffer, USBX_BYTE_POOL_SIZE, UX_NULL, 0U) != UX_SUCCESS)
-  {
-    Error_Handler();
-  }
 
   /* Initialize leds */
   BSP_LED_Init(LED_GREEN);
@@ -243,146 +148,6 @@ int main(void)
 
   /* Initialize USER push-button, will be used to trigger an interrupt each time it's pressed.*/
   BSP_PB_Init(BUTTON_USER, BUTTON_MODE_EXTI);
-
-  /* Initialize RTC Service (DS3231) */
-  RTC_Service_Init(&hi2c1);
-
-  /* Descomentar UNA sola vez para poner en hora el módulo DS3231 con pila puesta:
-  DS3231_DateTime_t now = {
-      .seconds = 0, .minutes = 45, .hours = 21,
-      .dayOfWeek = 1, .day = 30, .month = 11, .year = 2026
-  };
-  RTC_Service_SetDateTime(&now);
-  */
-
-  /* Initialize Storage */
-
-  Storage_Status_t storageStatus = Storage_Init();
-
-  if ((storageStatus == STORAGE_SD_ERROR) ||
-	  (storageStatus == STORAGE_MOUNT_ERROR))
-  {
-	  sdReady = false;
-	  BSP_LED_On(LED_RED);
-  }
-  else if (storageStatus != STORAGE_OK)
-  {
-	  Error_Handler();
-  }
-  else
-  {
-	  sdReady = true;
-	  BSP_LED_Off(LED_RED);
-  }
-
-  /* Initialize Thermo Driver */
-
-  ThermoDriver_Init();
-
-  /* Initialize Partisol Driver */
-
-  PartisolDriver_Init();
-
-  /* Initialize BAM1020 Driver */
-
-  BAM1020Driver_Init();
-
-  /* Initialize API Driver */
-
-  APIDriver_Init();
-
-  /* Initialize DataSecurity (cola CSV + SD) */
-
-  DataSecurity_Init();
-
-  /* Initialize PortManager */
-
-  PortManager_Init();
-
-  if (!UsbTransport_Init())
-  {
-      Error_Handler();
-  }
-
-  if (!EthTransport_Init())
-  {
-      Error_Handler();
-  }
-
-  const EthNetConfig_t ethNetCfg = {
-      {192U, 168U, 1U, 50U},
-      {255U, 255U, 255U, 0U},
-      {192U, 168U, 1U, 1U},
-      {0x00U, 0x80U, 0xE1U, 0x00U, 0x00U, 0x01U}
-  };
-  EthTransport_ConfigureNet(&ethNetCfg);
-
-  PortManager_ConfigureTransport(
-      PORT_485,
-      PORT_MODE_RS485_GPIO_DE,
-      RS485_DE_GPIO_Port,
-      RS485_DE_Pin
-  );
-
-  PortManager_ConfigureTransport(
-      PORT_USB,
-      PORT_MODE_USB_CDC,
-      NULL,
-      0U
-  );
-
-  PortManager_ConfigureTransport(
-      PORT_ETH,
-      PORT_MODE_ETH_TCP,
-      NULL,
-      0U
-  );
-
-  const PortEthEndpoint_t ethEndpoint = {
-      {192U, 168U, 1U, 100U},
-      5000U,
-      0U
-  };
-  PortManager_ConfigureEthEndpoint(PORT_ETH, &ethEndpoint);
-
-  /* Register configured active ports */
-
-  bool usbPortActive = false;
-  bool ethPortActive = false;
-
-  for (uint8_t i = 0U;
-       i < (sizeof(portConfiguration) / sizeof(portConfiguration[0]));
-       i++)
-  {
-      if (!portConfiguration[i].active)
-      {
-          continue;
-      }
-
-      if (portConfiguration[i].driver == NULL)
-      {
-          Error_Handler();
-      }
-
-      if (!PortManager_RegisterPort(
-              portConfiguration[i].port,
-              portConfiguration[i].driver))
-      {
-          Error_Handler();
-      }
-
-      if (portConfiguration[i].port == PORT_USB)
-      {
-          usbPortActive = true;
-      }
-
-      if (portConfiguration[i].port == PORT_ETH)
-      {
-          ethPortActive = true;
-      }
-
-      DataSecurity_RegisterDriverRef(portConfiguration[i].driver);
-  }
   /* USER CODE END 2 */
 
   /* Initialize COM1 port (115200, 8 bits (7-bit data + 1 stop bit), no parity */
@@ -398,110 +163,12 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  setvbuf(stdout, NULL, _IONBF, 0);
-  printf("[BOOT] SD=%d RTC_Valid=%d\r\n", sdReady ? 1 : 0, RTC_Service_IsTimeValid() ? 1 : 0);
-  bool lastAcquisitionState = acquisitionActive;
-  UpdateSystemStatusLeds(lastAcquisitionState, sdReady);
-  static bool sdSafeToRemove = false;
+  AppCore_Init();
+  ConsoleCli_Init(&hcom_uart[COM1]);
 
   while (1)
   {
-    RTC_Service_Process();
-
-    bool currentAcquisitionState = acquisitionActive;
-
-    if (currentAcquisitionState != lastAcquisitionState)
-    {
-        if (currentAcquisitionState)
-        {
-            /* Transición PAUSA -> ACTIVO: remontar solo si estaba desmontada o en error */
-            if (!sdReady || sdSafeToRemove || DataSecurity_HasStorageAlarm())
-            {
-                Storage_Status_t remountStatus = Storage_Remount();
-
-                if ((remountStatus == STORAGE_SD_ERROR) ||
-                    (remountStatus == STORAGE_MOUNT_ERROR))
-                {
-                    sdReady = false;
-                    acquisitionActive = false;
-                    currentAcquisitionState = false;
-                    printf("[STATE] PAUSE -> RUN failed (remount=%d)\r\n", (int)remountStatus);
-                }
-                else if (remountStatus == STORAGE_OK)
-                {
-                    sdReady = true;
-                    sdSafeToRemove = false;
-                    DataSecurity_InvalidateHeaderCache();
-                    PortManager_OnResume();
-                    printf("[STATE] PAUSE -> RUN (remount OK)\r\n");
-                }
-            }
-            else
-            {
-                PortManager_OnResume();
-                printf("[STATE] PAUSE -> RUN\r\n");
-            }
-        }
-        else
-        {
-            /* Transición ACTIVO -> PAUSA: abortar UART activas y guardar promedio parcial */
-            PortManager_OnPause();
-            DataSecurity_ForceFlushAllDrivers();
-            printf("[STATE] RUN -> PAUSE\r\n");
-        }
-
-        lastAcquisitionState = currentAcquisitionState;
-        UpdateSystemStatusLeds(currentAcquisitionState, sdReady);
-    }
-    if (currentAcquisitionState && sdReady)
-    {
-         PortManager_Process();
-    }
-
-    if (usbPortActive && !(currentAcquisitionState && sdReady))
-    {
-        UsbTransport_Process();
-    }
-
-    if (ethPortActive && !(currentAcquisitionState && sdReady))
-    {
-        EthTransport_Process();
-    }
-
-
-    ThermoDriver_Tick();
-    APIDriver_Tick();
-    PartisolDriver_Tick();
-    BAM1020Driver_Tick();
-
-    /* En RUN (flushAll == false) se acumula y se escribe por lotes;
-       en PAUSE (flushAll == true) se vacía toda la cola de inmediato. */
-    DataSecurity_Process(!currentAcquisitionState);
-
-    /* Forzar pausa automática solo si la cola sigue llena tras intentar guardar */
-    if (acquisitionActive && DataSecurity_IsQueueFull())
-    {
-        acquisitionActive = false;
-        printf("[SD] Auto-pause (queue full)\r\n");
-    }
-
-    /* Desmontar limpiamente cuando entra en pausa y se vacía la cola */
-    if (!currentAcquisitionState && sdReady && !sdSafeToRemove && DataSecurity_IsQueueEmpty())
-    {
-        Storage_DeInit();
-        DataSecurity_InvalidateHeaderCache();
-        sdSafeToRemove = true;
-        printf("[SD] Safe to remove (unmounted)\r\n");
-    }
-
-    if (!sdReady || DataSecurity_HasStorageAlarm())
-    {
-        BSP_LED_On(LED_RED);
-    }
-    else
-    {
-        BSP_LED_Off(LED_RED);
-    }
+    AppCore_Process();
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -1247,13 +914,7 @@ void BSP_PB_Callback(Button_TypeDef Button)
 {
     if (Button == BUTTON_USER)
     {
-        uint32_t now = HAL_GetTick();
-
-        if ((uint32_t)(now - lastButtonPressTick) >= BUTTON_DEBOUNCE_MS)
-        {
-            lastButtonPressTick = now;
-            acquisitionActive = !acquisitionActive;
-        }
+        AppCore_OnUserButton();
     }
 }
 

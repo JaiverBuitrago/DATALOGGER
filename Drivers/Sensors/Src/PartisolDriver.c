@@ -1,5 +1,6 @@
 #include "PartisolDriver.h"
 
+#include "PortManager.h"
 #include "data_security.h"
 #include "storage.h"
 #include "stm32h5xx_hal.h"
@@ -36,23 +37,18 @@ static const char * const partisol_channel_names[PARTISOL_MAX_CHANNELS] =
     "FILTER_TMP", "ELEC_TMP"
 };
 
+#define PARTISOL_PORT_COUNT TOTAL_PORTS
+
 /* =========================================================
  * Estado interno
  * ========================================================= */
 
-typedef struct
-{
-    float values[PARTISOL_MAX_CHANNELS];
-    uint8_t count;
-} PartisolSample_t;
+/* Buffer residual por puerto para armar lineas entre eventos IDLE de UART. */
+static uint8_t partisolLineBuf[PARTISOL_PORT_COUNT][PARTISOL_MAX_LINE_SIZE];
+static uint16_t partisolLineLen[PARTISOL_PORT_COUNT];
 
-static PartisolSample_t partisolSample;
-
-/* Buffer residual para armar lineas entre eventos IDLE de UART. */
-static uint8_t partisolLineBuf[PARTISOL_MAX_LINE_SIZE];
-static uint16_t partisolLineLen = 0U;
-
-/* Diagnostico. */
+/* Diagnostico por puerto y agregado global. */
+static PartisolDriver_Diagnostics_t partisolPortDiag[PARTISOL_PORT_COUNT];
 static PartisolDriver_Diagnostics_t partisolDiag;
 
 /* =========================================================
@@ -200,13 +196,14 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
     int written;
     int add;
 
-    if (values == NULL)
+    if (port >= PARTISOL_PORT_COUNT || values == NULL)
     {
         return false;
     }
 
     if (!Storage_GetCsvTimestamp(timestampText, sizeof(timestampText)))
     {
+        partisolPortDiag[port].formatErrorCount++;
         partisolDiag.formatErrorCount++;
         return false;
     }
@@ -228,6 +225,7 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
                            (unsigned long)fracPart);
         if (written <= 0 || (size_t)written >= sizeof(formatted[i]))
         {
+            partisolPortDiag[port].formatErrorCount++;
             partisolDiag.formatErrorCount++;
             return false;
         }
@@ -237,6 +235,7 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
     written = snprintf(line, sizeof(line), "%s", timestampText);
     if (written <= 0 || (size_t)written >= sizeof(line))
     {
+        partisolPortDiag[port].formatErrorCount++;
         partisolDiag.formatErrorCount++;
         return false;
     }
@@ -247,6 +246,7 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
                        ",%s", formatted[i]);
         if (add <= 0)
         {
+            partisolPortDiag[port].formatErrorCount++;
             partisolDiag.formatErrorCount++;
             return false;
         }
@@ -256,6 +256,7 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
     add = snprintf(line + written, sizeof(line) - (size_t)written, "\r\n");
     if (add <= 0)
     {
+        partisolPortDiag[port].formatErrorCount++;
         partisolDiag.formatErrorCount++;
         return false;
     }
@@ -265,12 +266,19 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
                        (unsigned int)(port + 1U));
     if (written <= 0 || (size_t)written >= sizeof(filename))
     {
+        partisolPortDiag[port].formatErrorCount++;
         partisolDiag.formatErrorCount++;
         return false;
     }
 
-    DataSecurity_EnqueueCsv(filename, partisol_csv_header, line);
+    if (!DataSecurity_EnqueueCsv(filename, partisol_csv_header, line))
+    {
+        partisolPortDiag[port].queueErrorCount++;
+        partisolDiag.queueErrorCount++;
+        return false;
+    }
 
+    partisolPortDiag[port].lineCount++;
     partisolDiag.lineCount++;
     printf("[PARTISOL] queued port=P%u file=%s line=%s",
            (unsigned int)(port + 1U), filename, line);
@@ -289,44 +297,56 @@ static void Partisol_ProcessResponse(uint8_t port,
 {
     float values[PARTISOL_MAX_CHANNELS];
     uint8_t count = 0U;
+    uint8_t *lineBuf;
+    uint16_t *lineLen;
+
+    if (port >= PARTISOL_PORT_COUNT)
+    {
+        return;
+    }
 
     if (data == NULL || length == 0U)
     {
+        partisolPortDiag[port].parseErrorCount++;
         partisolDiag.parseErrorCount++;
         return;
     }
 
-    /* Acumular bytes residuales en el buffer de linea */
+    lineBuf = partisolLineBuf[port];
+    lineLen = &partisolLineLen[port];
+
+    /* Acumular bytes residuales en el buffer de linea del puerto */
     for (uint16_t i = 0U; i < length; i++)
     {
         uint8_t c = data[i];
 
-        if (partisolLineLen < PARTISOL_MAX_LINE_SIZE - 1U)
+        if (*lineLen < PARTISOL_MAX_LINE_SIZE - 1U)
         {
-            partisolLineBuf[partisolLineLen++] = c;
+            lineBuf[(*lineLen)++] = c;
         }
 
         /* Fin de linea: CR o LF */
         if (c == (uint8_t)'\r' || c == (uint8_t)'\n')
         {
-            if (partisolLineLen > 2U)
+            if (*lineLen > 2U)
             {
                 /* Quitar terminadores finales para parsear limpio */
-                uint16_t cleanLen = partisolLineLen;
+                uint16_t cleanLen = *lineLen;
                 while (cleanLen > 0U &&
-                       (partisolLineBuf[cleanLen - 1] == (uint8_t)'\r' ||
-                        partisolLineBuf[cleanLen - 1] == (uint8_t)'\n'))
+                       (lineBuf[cleanLen - 1U] == (uint8_t)'\r' ||
+                        lineBuf[cleanLen - 1U] == (uint8_t)'\n'))
                 {
                     cleanLen--;
                 }
 
-                if (Partisol_ParseLine(partisolLineBuf, cleanLen,
+                if (Partisol_ParseLine(lineBuf, cleanLen,
                                        values, &count))
                 {
                     Partisol_QueueCsvRow(port, values, count);
                 }
                 else
                 {
+                    partisolPortDiag[port].parseErrorCount++;
                     partisolDiag.parseErrorCount++;
                     printf("[PARTISOL] parse err port=P%u len=%u\r\n",
                            (unsigned int)(port + 1U),
@@ -334,7 +354,7 @@ static void Partisol_ProcessResponse(uint8_t port,
                 }
             }
 
-            partisolLineLen = 0U;
+            *lineLen = 0U;
         }
     }
 }
@@ -375,6 +395,8 @@ const SensorDriver_t Partisol2025_Driver =
     .commands = partisol_commands,
     .commandCount = (uint16_t)(sizeof(partisol_commands) /
                               sizeof(partisol_commands[0])),
+    .Init = PartisolDriver_Init,
+    .Tick = PartisolDriver_Tick,
     .ForceFlush = PartisolDriver_ForceFlush
 };
 
@@ -384,9 +406,10 @@ const SensorDriver_t Partisol2025_Driver =
 
 void PartisolDriver_Init(void)
 {
-    memset(&partisolSample, 0, sizeof(partisolSample));
+    (void)partisol_channel_names;
     memset(partisolLineBuf, 0, sizeof(partisolLineBuf));
-    partisolLineLen = 0U;
+    memset(partisolLineLen, 0, sizeof(partisolLineLen));
+    memset(partisolPortDiag, 0, sizeof(partisolPortDiag));
     memset(&partisolDiag, 0, sizeof(partisolDiag));
 }
 
@@ -416,4 +439,13 @@ void PartisolDriver_Tick(void)
 const PartisolDriver_Diagnostics_t *PartisolDriver_GetDiagnostics(void)
 {
     return &partisolDiag;
+}
+
+const PartisolDriver_Diagnostics_t *PartisolDriver_GetPortDiagnostics(uint8_t port)
+{
+    if (port >= PARTISOL_PORT_COUNT)
+    {
+        return NULL;
+    }
+    return &partisolPortDiag[port];
 }

@@ -1486,6 +1486,8 @@ const SensorDriver_t Thermo43C_Driver =
     .commandCount = (uint16_t)(
         sizeof(thermo43c_commands) / sizeof(thermo43c_commands[0])
     ),
+    .Init       = ThermoDriver_Init,
+    .Tick       = ThermoDriver_Tick,
     .ForceFlush = ThermoDriver_ForceFlush,
     .GetTxData  = Thermo_GetTxData
 };
@@ -1499,6 +1501,8 @@ const SensorDriver_t Thermo42C_Driver =
     .commandCount = (uint16_t)(
         sizeof(thermo42c_commands) / sizeof(thermo42c_commands[0])
     ),
+    .Init       = ThermoDriver_Init,
+    .Tick       = ThermoDriver_Tick,
     .ForceFlush = ThermoDriver_ForceFlush,
     .GetTxData  = Thermo_GetTxData
 };
@@ -1512,6 +1516,8 @@ const SensorDriver_t Thermo48C_Driver =
     .commandCount = (uint16_t)(
         sizeof(thermo48c_commands) / sizeof(thermo48c_commands[0])
     ),
+    .Init       = ThermoDriver_Init,
+    .Tick       = ThermoDriver_Tick,
     .ForceFlush = ThermoDriver_ForceFlush,
     .GetTxData  = Thermo_GetTxData
 };
@@ -1525,6 +1531,8 @@ const SensorDriver_t Thermo48I_Driver =
     .commandCount = (uint16_t)(
         sizeof(thermo48i_commands) / sizeof(thermo48i_commands[0])
     ),
+    .Init       = ThermoDriver_Init,
+    .Tick       = ThermoDriver_Tick,
     .ForceFlush = ThermoDriver_ForceFlush,
     .GetTxData  = Thermo_GetTxData
 };
@@ -1538,6 +1546,8 @@ const SensorDriver_t Thermo49C_Driver =
     .commandCount = (uint16_t)(
         sizeof(thermo49c_commands) / sizeof(thermo49c_commands[0])
     ),
+    .Init       = ThermoDriver_Init,
+    .Tick       = ThermoDriver_Tick,
     .ForceFlush = ThermoDriver_ForceFlush,
     .GetTxData  = Thermo_GetTxData
 };
@@ -1551,6 +1561,8 @@ const SensorDriver_t Thermo49I_Driver =
     .commandCount = (uint16_t)(
         sizeof(thermo49i_commands) / sizeof(thermo49i_commands[0])
     ),
+    .Init       = ThermoDriver_Init,
+    .Tick       = ThermoDriver_Tick,
     .ForceFlush = ThermoDriver_ForceFlush,
     .GetTxData  = Thermo_GetTxData
 };

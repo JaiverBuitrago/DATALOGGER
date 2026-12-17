@@ -820,6 +820,7 @@ static bool UartTransport_Abort(
 )
 {
     HAL_StatusTypeDef status;
+    bool ok = true;
 
     if ((port == NULL) || (port->huart == NULL))
     {
@@ -828,7 +829,7 @@ static bool UartTransport_Abort(
 
     if (port->txActive)
     {
-        status = HAL_UART_AbortTransmit_IT(port->huart);
+        status = HAL_UART_AbortTransmit(port->huart);
 
         if (status == HAL_OK)
         {
@@ -837,7 +838,7 @@ static bool UartTransport_Abort(
         else
         {
             port->uartErrorCode = HAL_UART_GetError(port->huart);
-            return false;
+            ok = false;
         }
     }
 
@@ -852,11 +853,11 @@ static bool UartTransport_Abort(
         else
         {
             port->uartErrorCode = HAL_UART_GetError(port->huart);
-            return false;
+            ok = false;
         }
     }
 
-    return true;
+    return ok;
 }
 
 
@@ -1766,6 +1767,66 @@ void PortManager_OnPause(void)
         port->readyLength    = 0U;
         port->readyCallback  = NULL;
     }
+}
+
+void PortManager_ResetAll(void)
+{
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        PortContainer_t *port = &ports[i];
+
+        PortManager_SetRs485De(port, false);
+
+        if (port->state != PORT_OFF)
+        {
+            (void)PortManager_AbortTransaction(port);
+            PortManager_ReleaseCommand(port);
+        }
+
+        port->processPending = false;
+        port->readyRxBuffer  = NULL;
+        port->readyLength    = 0U;
+        port->readyCallback  = NULL;
+    }
+
+    PortManager_Init();
+}
+
+uint8_t PortManager_GetActivePortCount(void)
+{
+    uint8_t count = 0U;
+
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        if ((ports[i].state != PORT_OFF) && (ports[i].driver != NULL))
+        {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+bool PortManager_GetPortSnapshot(
+    PortIndex_t port,
+    PortStatusSnapshot_t *out
+)
+{
+    if (((uint32_t)port >= TOTAL_PORTS) || (out == NULL))
+    {
+        return false;
+    }
+
+    const PortContainer_t *container = &ports[port];
+
+    out->active        = (container->state != PORT_OFF) && (container->driver != NULL);
+    out->driver        = container->driver;
+    out->transportMode = container->transportMode;
+    out->state         = (uint8_t)container->state;
+    out->isError       = (container->state == PORT_ERROR) ||
+                         (container->state == PORT_TIMEOUT);
+
+    return true;
 }
 
 

@@ -103,6 +103,11 @@ typedef struct
     const SensorCommand_t *commands;
     uint16_t commandCount;
 
+    /* Hooks opcionales de ciclo de vida del driver (una vez al arranque y por tick).
+     * AppCore los invoca de forma deduplicada solo para familias activas. */
+    void (*Init)(void);
+    void (*Tick)(void);
+
     /* Hook opcional: vaciar promedios parciales (al pausar).
      * DataSecurity lo invoca una única vez por driver registrado
      * para cerrar promedios parciales sin conocer internos. */

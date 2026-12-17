@@ -22,6 +22,7 @@
 #include "stm32h5xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "ConsoleCli.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -425,5 +426,10 @@ void USB_DRD_FS_IRQHandler(void)
 void ETH_IRQHandler(void)
 {
   HAL_ETH_IRQHandler(&heth);
+}
+
+void USART3_IRQHandler(void)
+{
+  ConsoleCli_UartIrqHandler();
 }
 /* USER CODE END 1 */
