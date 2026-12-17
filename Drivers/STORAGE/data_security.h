@@ -13,7 +13,7 @@
  * son 37 caracteres + 1 null = 38 bytes. Se reserva 48 para holgura.
  * ========================================================= */
 
-#define DATA_SECURITY_CSV_HEADER_SIZE   48U
+#define DATA_SECURITY_CSV_HEADER_SIZE   128U
 
 /* =========================================================
  * Registro único de una fila CSV en la cola circular.

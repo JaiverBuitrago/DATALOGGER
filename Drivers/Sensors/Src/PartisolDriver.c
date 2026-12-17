@@ -133,9 +133,28 @@ static bool Partisol_ParseLine(const uint8_t *data, uint16_t length,
 
         uint16_t fieldLen = (uint16_t)(i - start);
 
-        /* Saltar los primeros dos campos: Hora y Fecha. */
-        if (field < 2U)
+        /* Validar los primeros dos campos: Hora (con ':') y Fecha (con '/' o '-'). */
+        if (field == 0U)
         {
+            if ((fieldLen < 5U) || (memchr(&data[start], ':', fieldLen) == NULL))
+            {
+                return false;
+            }
+            field++;
+            if (i < length)
+            {
+                i++; /* saltar coma */
+            }
+            continue;
+        }
+        else if (field == 1U)
+        {
+            if ((fieldLen < 6U) ||
+                ((memchr(&data[start], '/', fieldLen) == NULL) &&
+                 (memchr(&data[start], '-', fieldLen) == NULL)))
+            {
+                return false;
+            }
             field++;
             if (i < length)
             {
@@ -179,7 +198,7 @@ static bool Partisol_ParseLine(const uint8_t *data, uint16_t length,
     }
 
     *count = chIndex;
-    return (chIndex > 0U);
+    return (chIndex == PARTISOL_MAX_CHANNELS);
 }
 
 /* =========================================================
