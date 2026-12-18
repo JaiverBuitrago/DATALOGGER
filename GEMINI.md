@@ -43,7 +43,7 @@ Este archivo es la **fuente de contexto principal** del repositorio. Si una nuev
 
 ## 3. Estado Actual y Continuidad
 - **Estado del repositorio:** Rama `master` sincronizada con `origin/master` en el commit `7742484`. Sin sprint activo en `.scrum/sprint.md`.
-- **Último sprint ejecutado:** `.scrum/sprint-archive-2026-12-18-oled.md` (`Ssd1315Oled` en `I2C1`, `UiButtons` `PF13/PF14/PF15/PE9`, `OledUi` Home + menú 10 puertos/sensores/`NodeID` + `Save & Apply` / `Reset Defaults` / `Start-Pause` con `OK`; compilado con `0 errors, 0 warnings`).
+- **Último sprint ejecutado:** `.scrum/sprint-archive-2026-12-18-oled.md` (`Ssd1315Oled` en `I2C1`, `UiButtons` `OK=PF13/BACK=PF14/HOME=PF15/NEXT=PE9`, `OledUi` en inglés con Home `HH:MM` + `State: RUN/STOP`, `RS-232`/`RS-485`/`USB`/`ETH`/`RTC` + `[Apply]` y modal seguro `SAVE/DISCARD`; validado en hardware con `0 errors, 0 warnings`).
 - **Pendiente de validación física:**
   - `US-05` del sprint RS-485 (`.scrum/sprint-archive-2026-12-16-rs485.md`): prueba física punto a punto / multi-drop en `PORT_485` cuando se disponga de adaptador USB-RS485 y transceptor MAX3485.
   - Pruebas físicas de `PORT_USB` (sensor CDC-ACM + hub 5V OTG) y `PORT_ETH` en red local con `ZProbe/EthSensorSim.py`.
