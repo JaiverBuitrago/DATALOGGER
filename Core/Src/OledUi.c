@@ -342,9 +342,9 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
     (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%-10s    %c %-5s",
                    dateStr, rtcValid ? ' ' : '*', timeStr);
     lines[2][0] = '\0';
-    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "%c %s",
+    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "%c State: %s",
                    (s_homeMenuIdx == 0U) ? '>' : ' ',
-                   acq ? "START" : "STOP");
+                   acq ? "RUN" : "STOP");
     (void)snprintf(lines[4], OLED_UI_COLS + 1U, "%c Config Ports",
                    (s_homeMenuIdx == 1U) ? '>' : ' ');
     lines[5][0] = '\0';
