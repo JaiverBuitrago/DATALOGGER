@@ -34,8 +34,8 @@ static const UiButtonHw_t s_btnHw[UI_BTN_COUNT] =
 {
     { UI_BTN_OK,   UI_BTN_OK_PORT,   UI_BTN_OK_PIN,   false },
     { UI_BTN_BACK, UI_BTN_BACK_PORT, UI_BTN_BACK_PIN, false },
-    { UI_BTN_UP,   UI_BTN_UP_PORT,   UI_BTN_UP_PIN,   true  },
-    { UI_BTN_DOWN, UI_BTN_DOWN_PORT, UI_BTN_DOWN_PIN, true  }
+    { UI_BTN_HOME, UI_BTN_HOME_PORT, UI_BTN_HOME_PIN, false },
+    { UI_BTN_NEXT, UI_BTN_NEXT_PORT, UI_BTN_NEXT_PIN, true  }
 };
 
 static UiButtonState_t s_btnState[UI_BTN_COUNT];
@@ -180,7 +180,7 @@ UiButtonId_t UiButtons_PollEvent(void)
 
 bool UiButtons_IsPressed(UiButtonId_t btn)
 {
-    if ((btn < UI_BTN_OK) || (btn > UI_BTN_DOWN))
+    if ((btn < UI_BTN_OK) || (btn > UI_BTN_NEXT))
     {
         return false;
     }

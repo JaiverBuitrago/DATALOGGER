@@ -23,18 +23,18 @@ extern "C" {
 #define UI_BTN_BACK_PIN         GPIO_PIN_14
 #endif
 
-#ifndef UI_BTN_UP_PORT
-#define UI_BTN_UP_PORT          GPIOF
+#ifndef UI_BTN_HOME_PORT
+#define UI_BTN_HOME_PORT        GPIOF
 #endif
-#ifndef UI_BTN_UP_PIN
-#define UI_BTN_UP_PIN           GPIO_PIN_15
+#ifndef UI_BTN_HOME_PIN
+#define UI_BTN_HOME_PIN         GPIO_PIN_15
 #endif
 
-#ifndef UI_BTN_DOWN_PORT
-#define UI_BTN_DOWN_PORT        GPIOE
+#ifndef UI_BTN_NEXT_PORT
+#define UI_BTN_NEXT_PORT        GPIOE
 #endif
-#ifndef UI_BTN_DOWN_PIN
-#define UI_BTN_DOWN_PIN         GPIO_PIN_9
+#ifndef UI_BTN_NEXT_PIN
+#define UI_BTN_NEXT_PIN         GPIO_PIN_9
 #endif
 
 #ifndef UI_BTN_ACTIVE_STATE
@@ -59,8 +59,8 @@ typedef enum
     UI_BTN_NONE = 0,
     UI_BTN_OK,
     UI_BTN_BACK,
-    UI_BTN_UP,
-    UI_BTN_DOWN
+    UI_BTN_HOME,
+    UI_BTN_NEXT
 } UiButtonId_t;
 
 /**
