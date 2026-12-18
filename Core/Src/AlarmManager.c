@@ -23,7 +23,8 @@ static const AlarmGenDesc_t s_genDescs[] =
     { ALM_GEN_SD_MISSING,   "SYS: SD MISSING"   },
     { ALM_GEN_SD_WRITE_ERR, "SYS: SD WRITE ERR" },
     { ALM_GEN_QUEUE_FULL,   "SYS: QUEUE FULL"   },
-    { ALM_GEN_RTC_INVALID,  "SYS: RTC INVALID"  }
+    { ALM_GEN_RTC_INVALID,  "SYS: RTC INVALID"  },
+    { ALM_GEN_QUEUE_HIGH,   "SYS: QUEUE HIGH"   }
 };
 
 static uint32_t s_generalMask = 0U;
@@ -139,6 +140,10 @@ void AlarmManager_Process(void)
     if (DataSecurity_IsQueueFull())
     {
         mask |= (uint32_t)ALM_GEN_QUEUE_FULL;
+    }
+    else if (DataSecurity_IsQueueHigh())
+    {
+        mask |= (uint32_t)ALM_GEN_QUEUE_HIGH;
     }
 
     if (!RTC_Service_IsTimeValid())

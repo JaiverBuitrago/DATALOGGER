@@ -508,6 +508,7 @@ static uint8_t OledUi_CountAlarmGroup(AlarmGroupKind_t grp)
             if ((gen & (uint32_t)ALM_GEN_SD_MISSING) != 0U) { count++; }
             if ((gen & (uint32_t)ALM_GEN_SD_WRITE_ERR) != 0U) { count++; }
             if ((gen & (uint32_t)ALM_GEN_QUEUE_FULL) != 0U) { count++; }
+            if ((gen & (uint32_t)ALM_GEN_QUEUE_HIGH) != 0U) { count++; }
             break;
 
         case ALARM_GRP_RTC:
@@ -675,6 +676,10 @@ static void OledUi_BuildAlarmDetailScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS 
         if ((gen & (uint32_t)ALM_GEN_QUEUE_FULL) != 0U)
         {
             OledUi_AppendDetailLine(detailItems, &count, "CSV QUEUE FULL");
+        }
+        if ((gen & (uint32_t)ALM_GEN_QUEUE_HIGH) != 0U)
+        {
+            OledUi_AppendDetailLine(detailItems, &count, "CSV QUEUE HIGH");
         }
     }
     else if (s_alarmGroupKind == ALARM_GRP_RTC)

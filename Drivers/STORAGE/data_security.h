@@ -97,6 +97,7 @@ void DataSecurity_ClearDriverRefs(void);
  * ------------------------------------------------------- */
 bool DataSecurity_IsQueueEmpty(void);
 bool DataSecurity_IsQueueFull(void);
+bool DataSecurity_IsQueueHigh(void); /* >=75% (set), <=50% (clear) con histeresis */
 bool DataSecurity_HasStorageAlarm(void);
 
 /* -------------------------------------------------------

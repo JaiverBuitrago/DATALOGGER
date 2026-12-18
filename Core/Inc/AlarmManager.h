@@ -15,7 +15,8 @@ typedef enum
     ALM_GEN_SD_MISSING   = (1U << 0),
     ALM_GEN_SD_WRITE_ERR = (1U << 1),
     ALM_GEN_QUEUE_FULL   = (1U << 2),
-    ALM_GEN_RTC_INVALID  = (1U << 3)
+    ALM_GEN_RTC_INVALID  = (1U << 3),
+    ALM_GEN_QUEUE_HIGH   = (1U << 4)
 } AlarmGenBit_t;
 
 /* =========================================================

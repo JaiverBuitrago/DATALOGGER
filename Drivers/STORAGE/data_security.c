@@ -705,6 +705,23 @@ bool DataSecurity_IsQueueEmpty(void)
     return (dataSecurityQueue.count == 0U);
 }
 
+bool DataSecurity_IsQueueHigh(void)
+{
+    static bool high = false;
+    const uint16_t setLvl = (uint16_t)((DATA_SECURITY_QUEUE_CAPACITY * 3U) / 4U);
+    const uint16_t clrLvl = (uint16_t)(DATA_SECURITY_QUEUE_CAPACITY / 2U);
+
+    if (dataSecurityQueue.count >= setLvl)
+    {
+        high = true;
+    }
+    else if (dataSecurityQueue.count <= clrLvl)
+    {
+        high = false;
+    }
+    return high;
+}
+
 bool DataSecurity_IsQueueFull(void)
 {
     return (dataSecurityQueue.count >= DATA_SECURITY_QUEUE_CAPACITY);
