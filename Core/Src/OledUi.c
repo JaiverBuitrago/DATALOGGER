@@ -32,10 +32,13 @@
 #define OLED_UI_ALARM_MENU_COUNT   6U
 #define OLED_UI_ALARM_PAGE_ROWS    6U
 #define OLED_UI_ALARM_DETAIL_MAX   12U
+#define OLED_UI_SPLASH_STEP_MS     140U
+#define OLED_UI_SPLASH_STEPS       12U
 
 typedef enum
 {
     OLED_SCREEN_HOME = 0,
+    OLED_SCREEN_SPLASH,
     OLED_SCREEN_ALARMS,
     OLED_SCREEN_ALARM_PORTS,
     OLED_SCREEN_ALARM_DETAIL,
@@ -104,6 +107,8 @@ static uint8_t s_alarmPortCursor = 0U;
 static PortIndex_t s_alarmDetailPort = PORT_1;
 static uint8_t s_alarmDetailCount = 0U;
 static uint8_t s_alarmDetailScroll = 0U;
+static uint8_t s_splashStep = 0U;
+static uint32_t s_splashTick = 0U;
 
 /* =========================================================
  * Tablas de puertos por categoría
@@ -323,6 +328,68 @@ static void OledUi_ExecuteSaveAndApply(void)
 /* =========================================================
  * Construcción de líneas por pantalla (21x8 sin guía)
  * ========================================================= */
+
+static void OledUi_RenderSplashFrame(uint8_t step)
+{
+    /* Glifos 5x7 (columnas LSB arriba) para "SIAM" escalados 3x (15x21 px) */
+    static const uint8_t kSiamGlyphs[4][5] =
+    {
+        { 0x46U, 0x49U, 0x49U, 0x49U, 0x31U }, /* S */
+        { 0x00U, 0x41U, 0x7FU, 0x41U, 0x00U }, /* I */
+        { 0x7EU, 0x11U, 0x11U, 0x11U, 0x7EU }, /* A */
+        { 0x7FU, 0x02U, 0x0CU, 0x02U, 0x7FU }  /* M */
+    };
+
+    const uint8_t scale = 3U;
+    const uint8_t charW = 5U * scale;
+    const uint8_t gap = 4U;
+    const uint8_t x0 = 28U;
+    const uint8_t y0 = 10U;
+
+    Ssd1315_Clear();
+    Ssd1315_DrawRect(2U, 2U, 124U, 60U, true);
+
+    const uint8_t lettersToDraw = (step < 4U) ? (uint8_t)(step + 1U) : 4U;
+    for (uint8_t g = 0U; g < lettersToDraw; g++)
+    {
+        const uint8_t gx = (uint8_t)(x0 + g * (charW + gap));
+        for (uint8_t col = 0U; col < 5U; col++)
+        {
+            const uint8_t bits = kSiamGlyphs[g][col];
+            for (uint8_t row = 0U; row < 7U; row++)
+            {
+                if ((bits & (uint8_t)(1U << row)) != 0U)
+                {
+                    Ssd1315_FillRect((uint8_t)(gx + col * scale),
+                                     (uint8_t)(y0 + row * scale),
+                                     scale, scale, true);
+                }
+            }
+        }
+    }
+
+    if (step >= 4U)
+    {
+        Ssd1315_DrawText(34U, 36U, "DATALOGGER", false);
+    }
+
+    if (step >= 4U)
+    {
+        const uint8_t barMaxW = 92U;
+        const uint8_t barStep = (uint8_t)(step - 4U);
+        const uint8_t barTotal = (uint8_t)(OLED_UI_SPLASH_STEPS - 4U);
+        uint8_t fillW = (uint8_t)((uint16_t)barStep * barMaxW / barTotal);
+        if (fillW > barMaxW)
+        {
+            fillW = barMaxW;
+        }
+        Ssd1315_DrawRect(16U, 49U, 96U, 7U, true);
+        if (fillW > 0U)
+        {
+            Ssd1315_FillRect(18U, 51U, fillW, 3U, true);
+        }
+    }
+}
 
 static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
                                    uint8_t *outInvMask)
@@ -1495,6 +1562,12 @@ static void OledUi_HandleConfirmResetButton(UiButtonId_t btn)
 
 static void OledUi_HandleButton(UiButtonId_t btn)
 {
+    if (s_screen == OLED_SCREEN_SPLASH)
+    {
+        OledUi_EnterScreen(OLED_SCREEN_HOME);
+        return;
+    }
+
     if (btn == UI_BTN_HOME)
     {
         if (s_screen == OLED_SCREEN_CONFIRM_SAVE)
@@ -1569,6 +1642,11 @@ static void OledUi_HandleButton(UiButtonId_t btn)
 
 static void OledUi_RenderIfNeeded(bool force)
 {
+    if (s_screen == OLED_SCREEN_SPLASH)
+    {
+        return;
+    }
+
     const uint32_t now = HAL_GetTick();
     bool needEvaluate = force || s_uiDirty;
 
@@ -1760,13 +1838,16 @@ void OledUi_Init(void)
     s_alarmDetailPort = PORT_1;
     s_alarmDetailCount = 0U;
     s_alarmDetailScroll = 0U;
+    s_splashStep = 0U;
+    s_splashTick = HAL_GetTick();
     s_editCfg = *AppConfig_Get();
     memset(s_renderedLines, 0, sizeof(s_renderedLines));
     s_renderedInvMask = 0U;
 
     if (s_wasPresent)
     {
-        OledUi_RenderIfNeeded(true);
+        s_screen = OLED_SCREEN_SPLASH;
+        OledUi_RenderSplashFrame(0U);
     }
 }
 
@@ -1794,6 +1875,25 @@ void OledUi_Process(void)
     {
         s_wasPresent = true;
         s_forceRedraw = true;
+    }
+
+    if (s_screen == OLED_SCREEN_SPLASH)
+    {
+        const uint32_t now = HAL_GetTick();
+        if ((uint32_t)(now - s_splashTick) >= OLED_UI_SPLASH_STEP_MS)
+        {
+            s_splashTick = now;
+            s_splashStep++;
+            if (s_splashStep >= OLED_UI_SPLASH_STEPS)
+            {
+                OledUi_EnterScreen(OLED_SCREEN_HOME);
+            }
+            else
+            {
+                OledUi_RenderSplashFrame(s_splashStep);
+            }
+        }
+        return;
     }
 
     if ((s_screen == OLED_SCREEN_NOTICE) &&
