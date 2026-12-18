@@ -24,7 +24,7 @@
 #define PARTISOL_MAX_CHANNELS     12U
 #define PARTISOL_MAX_LINE_SIZE    256U
 #define PARTISOL_COMMAND_PERIOD_MS 3600000U   /* 1 h: casi nunca TX dummy */
-#define PARTISOL_COMMAND_TIMEOUT_MS 1000U
+#define PARTISOL_COMMAND_TIMEOUT_MS 15000U
 
 extern const SensorDriver_t Partisol2025_Driver;
 

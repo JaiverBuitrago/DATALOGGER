@@ -77,6 +77,7 @@ CHANNELS = [
 
 INTERVAL_S = 2.0   # segundos entre lineas simuladas
 SEED = None        # None = aleatorio; fijo para reproducibilidad
+STATUS_CODE = 0    # codigo de estado simulado (PRC 5)
 
 
 # =====================================================
@@ -97,7 +98,7 @@ def _format_value(v, decimals):
     return f"{v:.{decimals}f}"
 
 
-def build_line(t=None):
+def build_line(t=None, status=None):
     """Construye una linea CSV estilo Partisol RealTime.
 
     Formato: HH:MM:SS, DD/MM/YYYY, PRC,Valor,PRC,Valor,...
@@ -110,9 +111,10 @@ def build_line(t=None):
     fecha = now.strftime("%d/%m/%Y")
 
     fields = [hora, fecha]
+    status_val = STATUS_CODE if status is None else status
 
     for prc, name, base, jitter, swing, period, decimals in CHANNELS:
-        v = _value_at(t, base, jitter, swing, period)
+        v = float(status_val) if name == "STATUS" else _value_at(t, base, jitter, swing, period)
         fields.append(str(prc))
         fields.append(_format_value(v, decimals))
 
@@ -217,7 +219,7 @@ def run_self_test(interval_s, lines):
 
 def main():
     # Sobreescribir globales si se indican por CLI
-    global SERIAL_PORT, BAUDRATE
+    global SERIAL_PORT, BAUDRATE, STATUS_CODE
 
     parser = argparse.ArgumentParser(
         description="Simulador serial de Partisol 2025 (streaming RealTime)."
@@ -250,10 +252,17 @@ def main():
         default=BAUDRATE,
         help=f"Baudrate (default: {BAUDRATE}).",
     )
+    parser.add_argument(
+        "--status",
+        type=int,
+        default=0,
+        help="Codigo entero de estado/alarma Partisol (PRC 5, default: 0).",
+    )
     args = parser.parse_args()
 
     SERIAL_PORT = args.port
     BAUDRATE = args.baudrate
+    STATUS_CODE = args.status
 
     if args.self_test:
         run_self_test(args.interval, args.lines)

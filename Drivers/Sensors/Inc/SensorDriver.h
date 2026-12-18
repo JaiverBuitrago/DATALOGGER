@@ -83,6 +83,11 @@ typedef struct
 
     uint8_t continuous_rx;
 
+    /* Si está en 1, PortManager omite AlarmManager_ReportCommError() ante
+     * PORT_TIMEOUT / PORT_ERROR (útil para comandos cuya respuesta vacía es válida). */
+
+    uint8_t ignoreCommAlarm;
+
 } SensorCommand_t;
 
 /* =========================================================

@@ -1,5 +1,6 @@
 #include "BAM1020Driver.h"
 
+#include "AlarmManager.h"
 #include "PortManager.h"
 #include "data_security.h"
 #include "storage.h"
@@ -498,6 +499,61 @@ static bool BAM1020_QueueCsvRow(
  * Recepcion activa unicamente para este comando.
  * ========================================================= */
 
+static void BAM1020_FormatStatusSummary(uint16_t status, char *summary, size_t maxSize)
+{
+    static const struct
+    {
+        uint16_t mask;
+        char letter;
+    } kStatusBits[] =
+    {
+        {    8U, 'P' },
+        {   16U, 'F' },
+        {   32U, 'N' },
+        {   64U, 'R' },
+        {  128U, 'L' },
+        {  256U, 'I' },
+        {  512U, 'M' },
+        { 1024U, 'U' },
+        { 2048U, 'E' }
+    };
+    uint16_t knownMask = 0U;
+    size_t pos = 0U;
+
+    if ((summary == NULL) || (maxSize == 0U))
+    {
+        return;
+    }
+
+    summary[0] = '\0';
+    if (status == 0U)
+    {
+        return;
+    }
+
+    for (size_t i = 0U; i < (sizeof(kStatusBits) / sizeof(kStatusBits[0])); i++)
+    {
+        knownMask |= kStatusBits[i].mask;
+        if (((status & kStatusBits[i].mask) != 0U) && ((pos + 1U) < maxSize))
+        {
+            summary[pos++] = kStatusBits[i].letter;
+            summary[pos] = '\0';
+        }
+    }
+
+    if ((status & (uint16_t)(~knownMask)) != 0U)
+    {
+        if (pos == 0U)
+        {
+            (void)snprintf(summary, maxSize, "S:%u", (unsigned int)status);
+        }
+        else if ((pos + 3U) < maxSize)
+        {
+            (void)snprintf(&summary[pos], maxSize - pos, " S:%u", (unsigned int)status);
+        }
+    }
+}
+
 static void BAM1020_ProcessNewData(
     uint8_t port,
     const uint8_t *data,
@@ -509,6 +565,8 @@ static void BAM1020_ProcessNewData(
     uint16_t lineStart;
     uint16_t lineEnd;
     bool anyCsvLine = false;
+    bool anyValidRecord = false;
+    uint16_t lastValidStatus = 0U;
 
     if ((port >= BAM1020_PORT_COUNT) ||
         (data == NULL) || (length == 0U) ||
@@ -603,6 +661,8 @@ static void BAM1020_ProcessNewData(
         }
 
         sample.status = (uint16_t)statusValue;
+        lastValidStatus = sample.status;
+        anyValidRecord = true;
 
         if (BAM1020_QueueCsvRow(port, &sample))
         {
@@ -610,11 +670,19 @@ static void BAM1020_ProcessNewData(
         }
     }
 
-    if (!anyCsvLine)
+    if (anyValidRecord)
+    {
+        char summary[16];
+        BAM1020_FormatStatusSummary(lastValidStatus, summary, sizeof(summary));
+        AlarmManager_ReportCommOk(port);
+        AlarmManager_ReportSensorStatus(port, lastValidStatus, lastValidStatus, summary);
+    }
+    else if (!anyCsvLine)
     {
         if (memchr(data, '*', length) != NULL)
         {
             bam1020Diagnostics.noNewDataCount++;
+            AlarmManager_ReportCommOk(port);
         }
         else
         {
@@ -645,6 +713,7 @@ static void BAM1020_ProcessHandshake(
         bam1020PortActive[port] = true;
         bam1020PortModel[port] = BAM1020_MODEL_STD;
         bam1020ConsecutiveErrors[port] = 0U;
+        AlarmManager_ReportCommOk(port);
 
         if (!wasReady)
         {

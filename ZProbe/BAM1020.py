@@ -132,6 +132,7 @@ class BAM1020Protocol:
         inactivity_timeout=DEFAULT_INACTIVITY_TIMEOUT_S,
         fragment_timeout=DEFAULT_FRAGMENT_TIMEOUT_S,
         max_pending=MAX_PENDING_BYTES,
+        status=0,
         log_fn=None,
     ):
         self.inactivity_timeout = float(inactivity_timeout)
@@ -150,7 +151,7 @@ class BAM1020Protocol:
             "flow": 16.67,
             "at": 24.4,
             "bp": 792.7,
-            "status": 0,
+            "status": int(status),
         }
 
     def tick(self, now=None):
@@ -308,13 +309,14 @@ def _log_stdout(msg):
     sys.stdout.flush()
 
 
-def run_simulator(port, baudrate, inactivity_timeout=DEFAULT_INACTIVITY_TIMEOUT_S):
+def run_simulator(port, baudrate, inactivity_timeout=DEFAULT_INACTIVITY_TIMEOUT_S, status=0):
     if serial is None:
         print("ERROR: falta pyserial. Instala con: pip install pyserial")
         return 1
 
     proto = BAM1020Protocol(
         inactivity_timeout=inactivity_timeout,
+        status=status,
         log_fn=_log_stdout,
     )
 
@@ -477,6 +479,12 @@ def main():
         help="Timeout de inactividad en segundos para salir de Terminal Mode (default: 300)",
     )
     parser.add_argument(
+        "--status",
+        type=int,
+        default=0,
+        help="Codigo entero de estado/falla BAM-1020 (default: 0)",
+    )
+    parser.add_argument(
         "--self-test",
         action="store_true",
         help="Ejecuta validacion offline del protocolo sin abrir puerto serial",
@@ -492,6 +500,7 @@ def main():
         port=args.port,
         baudrate=args.baudrate,
         inactivity_timeout=args.inactivity_timeout,
+        status=args.status,
     )
 
 

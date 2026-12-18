@@ -1,5 +1,6 @@
 #include "PartisolDriver.h"
 
+#include "AlarmManager.h"
 #include "PortManager.h"
 #include "data_security.h"
 #include "storage.h"
@@ -361,6 +362,22 @@ static void Partisol_ProcessResponse(uint8_t port,
                 if (Partisol_ParseLine(lineBuf, cleanLen,
                                        values, &count))
                 {
+                    AlarmManager_ReportCommOk(port);
+                    if (count > 1U)
+                    {
+                        uint32_t statusCode = (values[1] > 0.5f) ? (uint32_t)(values[1] + 0.5f) : 0U;
+                        char summary[16];
+
+                        if (statusCode == 0U)
+                        {
+                            summary[0] = '\0';
+                        }
+                        else
+                        {
+                            (void)snprintf(summary, sizeof(summary), "ST:%lu", (unsigned long)statusCode);
+                        }
+                        AlarmManager_ReportSensorStatus(port, statusCode, statusCode, summary);
+                    }
                     Partisol_QueueCsvRow(port, values, count);
                 }
                 else

@@ -1,5 +1,6 @@
 #include "ConsoleCli.h"
 
+#include "AlarmManager.h"
 #include "AppConfig.h"
 #include "AppCore.h"
 #include "DriverCatalog.h"
@@ -164,6 +165,7 @@ static void Cli_CmdHelp(void)
     printf("[CLI] Commands:\r\n");
     printf("  help                          - Show this help\r\n");
     printf("  status                        - Show RUN/PAUSE, SD, active ports\r\n");
+    printf("  alarms                        - Show active system and port alarms\r\n");
     printf("  drivers                       - List available sensor drivers\r\n");
     printf("  port list                     - List all port assignments (0..9)\r\n");
     printf("  port set <p> <drv|off> [id]   - Assign driver (e.g. P1 th42c 42) or disable\r\n");
@@ -179,6 +181,114 @@ static void Cli_CmdStatus(void)
            AppCore_IsAcquisitionActive() ? "RUN" : "PAUSE",
            AppCore_IsSdReady() ? "READY" : "NOT_READY",
            (unsigned int)PortManager_GetActivePortCount());
+}
+
+static const char *Cli_AlarmFlagsName(const PortAlarmState_t *st)
+{
+    if (st == NULL)
+    {
+        return "-";
+    }
+
+    bool hasComm = st->commTimeout;
+    bool hasSens = (st->sensorMask != 0U);
+
+    if (hasComm && hasSens)
+    {
+        return "COMM_TIMEOUT+SENS";
+    }
+    if (hasComm)
+    {
+        return "COMM_TIMEOUT";
+    }
+    if (hasSens)
+    {
+        return "SENS";
+    }
+
+    return "NONE";
+}
+
+static const char *Cli_GetPortModelName(uint8_t port)
+{
+    const AppConfig_t *cfg = AppConfig_Get();
+    if ((cfg != NULL) && ((uint32_t)port < TOTAL_PORTS))
+    {
+        const AppPortConfig_t *pc = &cfg->ports[port];
+        if (pc->active && (pc->driverId != DRIVER_ID_NONE))
+        {
+            const char *shortName = DriverCatalog_GetShortName(pc->driverId);
+            if (shortName != NULL)
+            {
+                return shortName;
+            }
+        }
+    }
+
+    PortStatusSnapshot_t snap;
+    if (PortManager_GetPortSnapshot((PortIndex_t)port, &snap) && (snap.driver != NULL))
+    {
+        DriverId_t drvId = DriverCatalog_FindByDriver(snap.driver);
+        if (drvId != DRIVER_ID_NONE)
+        {
+            const char *shortName = DriverCatalog_GetShortName(drvId);
+            if (shortName != NULL)
+            {
+                return shortName;
+            }
+        }
+        if (snap.driver->model != NULL)
+        {
+            return snap.driver->model;
+        }
+    }
+
+    return "-";
+}
+
+static void Cli_CmdAlarms(void)
+{
+    AlarmListItem_t items[16];
+    uint8_t activeCount = AlarmManager_GetActiveCount();
+    uint32_t genMask    = AlarmManager_GetGeneralMask();
+    uint8_t listCount   = AlarmManager_BuildList(items, (uint8_t)(sizeof(items) / sizeof(items[0])));
+
+    if ((activeCount == 0U) && (genMask == 0U) && (listCount == 0U))
+    {
+        printf("[CLI] alarms=0 OK\r\n");
+        return;
+    }
+
+    printf("[CLI] alarms=%u\r\n", (unsigned int)activeCount);
+
+    for (uint8_t i = 0U; i < listCount; i++)
+    {
+        if (items[i].isGeneral)
+        {
+            printf("  [GEN] %s\r\n", items[i].label);
+        }
+        else
+        {
+            const PortAlarmState_t *st = AlarmManager_GetPortState(items[i].port);
+            if (st != NULL)
+            {
+                const char *model   = Cli_GetPortModelName(items[i].port);
+                const char *flags   = Cli_AlarmFlagsName(st);
+                const char *summary = (st->summary[0] != '\0') ? st->summary : "-";
+
+                printf("  [P%u] %s %s code=0x%08lX %s\r\n",
+                       (unsigned int)items[i].port + 1U,
+                       model,
+                       flags,
+                       (unsigned long)st->rawCode,
+                       summary);
+            }
+            else
+            {
+                printf("  %s\r\n", items[i].label);
+            }
+        }
+    }
 }
 
 static void Cli_CmdDrivers(void)
@@ -344,6 +454,10 @@ static void Cli_ExecuteLine(char *line)
     else if (Cli_StrCaseEq(argv[0], "status"))
     {
         Cli_CmdStatus();
+    }
+    else if (Cli_StrCaseEq(argv[0], "alarms"))
+    {
+        Cli_CmdAlarms();
     }
     else if (Cli_StrCaseEq(argv[0], "drivers"))
     {

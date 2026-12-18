@@ -1,4 +1,5 @@
 #include "PortManager.h"
+#include "AlarmManager.h"
 #include "UsbTransport.h"
 #include "EthTransport.h"
 #include <stdio.h>
@@ -1790,6 +1791,7 @@ void PortManager_ResetAll(void)
     }
 
     PortManager_Init();
+    AlarmManager_ClearAll();
 }
 
 uint8_t PortManager_GetActivePortCount(void)
@@ -2231,6 +2233,46 @@ static void PortManager_ReleaseCommand(
 
 
 /* =========================================================
+ * Manejo unificado de fallo de comando (timeout / error)
+ * ========================================================= */
+
+static void PortManager_HandleCommandFailure(
+    PortContainer_t *port
+)
+{
+    const SensorCommand_t *cmdConfig = NULL;
+    uint8_t portIndex = (uint8_t)(port - &ports[0]);
+
+    if (!PortManager_AbortTransaction(port))
+    {
+        return;
+    }
+
+    if ((port->currentCommand < port->commandCount) &&
+        (port->commands[port->currentCommand].config != NULL))
+    {
+        cmdConfig = port->commands[port->currentCommand].config;
+    }
+
+    if ((cmdConfig == NULL) || (cmdConfig->ignoreCommAlarm == 0U))
+    {
+        AlarmManager_ReportCommError(portIndex, (uint8_t)port->state);
+    }
+
+    if ((port->driver != NULL) && (port->driver->OnCommandError != NULL))
+    {
+        port->driver->OnCommandError(
+            portIndex,
+            port->currentCommand,
+            (uint8_t)port->state
+        );
+    }
+
+    PortManager_ReleaseCommand(port);
+}
+
+
+/* =========================================================
  * Máquina de estados individual
  * ========================================================= */
 
@@ -2507,47 +2549,9 @@ static void PortManager_ProcessPort(
          * ------------------------------------------------- */
 
         case PORT_TIMEOUT:
-
-            if (!PortManager_AbortTransaction(port))
-            {
-                break;
-            }
-
-            if ((port->driver != NULL) && (port->driver->OnCommandError != NULL))
-            {
-                port->driver->OnCommandError(
-                    (uint8_t)(port - &ports[0]),
-                    port->currentCommand,
-                    (uint8_t)port->state
-                );
-            }
-
-            PortManager_ReleaseCommand(port);
-
-            break;
-
-
-        /* -------------------------------------------------
-         * Error de comunicación
-         * ------------------------------------------------- */
-
         case PORT_ERROR:
 
-            if (!PortManager_AbortTransaction(port))
-            {
-                break;
-            }
-
-            if ((port->driver != NULL) && (port->driver->OnCommandError != NULL))
-            {
-                port->driver->OnCommandError(
-                    (uint8_t)(port - &ports[0]),
-                    port->currentCommand,
-                    (uint8_t)port->state
-                );
-            }
-
-            PortManager_ReleaseCommand(port);
+            PortManager_HandleCommandFailure(port);
 
             break;
 

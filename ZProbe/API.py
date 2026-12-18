@@ -138,7 +138,7 @@ HELP_ROWS = [
 class Analyzer:
     """Estado y protocolo de un analizador API simulado."""
 
-    def __init__(self, probe, pid=None, require_id=False):
+    def __init__(self, probe, pid=None, require_id=False, warnings=None):
         self.probe = probe
         self.pid = probe["id"] if pid is None else pid
         self.require_id = require_id
@@ -154,7 +154,7 @@ class Analyzer:
             "decimals": probe.get("gas_decimals", 1),
         }
         self.enabled = None          # None = todos los tests de LIST
-        self.warnings = list(probe["warnings"])
+        self.warnings = list(probe["warnings"]) if warnings is None else list(warnings)
         self.io_overrides = {}       # D name=value
         self.var_overrides = {}      # V name=value
 
@@ -1002,9 +1002,9 @@ def _offline_command(analyzer, command):
     _print_response(analyzer.handle(command))
 
 
-def self_test(probe_name, pid=None, require_id=False):
+def self_test(probe_name, pid=None, require_id=False, warnings=None):
     probe = PROBES[probe_name]
-    analyzer = Analyzer(probe, pid=pid, require_id=require_id)
+    analyzer = Analyzer(probe, pid=pid, require_id=require_id, warnings=warnings)
     pid = analyzer.pid
     wrong_id = 999 if pid != 999 else 998
     print("Sensor: {}  (id {}, gas {}, multi_drop={})".format(
@@ -1045,13 +1045,13 @@ def _read_command(buffer):
     return buffer[:index], buffer[index + 1:]
 
 
-def run_serial(probe_name, port, baud, pid=None, require_id=False):
+def run_serial(probe_name, port, baud, pid=None, require_id=False, warnings=None):
     if serial is None:
         print("ERROR: falta pyserial. Instala con:  pip install pyserial")
         return 1
 
     probe = PROBES[probe_name]
-    analyzer = Analyzer(probe, pid=pid, require_id=require_id)
+    analyzer = Analyzer(probe, pid=pid, require_id=require_id, warnings=warnings)
 
     try:
         ser = serial.Serial(
@@ -1133,6 +1133,7 @@ def main(argv=None):
     parser.add_argument("--list", action="store_true", help="lista los perfiles disponibles")
     parser.add_argument("--self-test", action="store_true", help="prueba offline sin abrir el puerto")
     parser.add_argument("--cmd", action="append", default=[], help="comando offline (repetible)")
+    parser.add_argument("--warnings", default=None, help="lista separada por comas de warnings activos (ej. 'SAMPLE FLOW,LAMP'; '' para ninguno)")
     args = parser.parse_args(argv)
 
     if args.id is not None and not (0 <= args.id <= 9999):
@@ -1153,16 +1154,20 @@ def main(argv=None):
     if SEED is not None:
         random.seed(SEED)
 
+    warnings_override = None
+    if args.warnings is not None:
+        warnings_override = [w.strip() for w in args.warnings.split(",") if w.strip()]
+
     if args.self_test:
-        return self_test(name, pid=args.id, require_id=args.multi_drop)
+        return self_test(name, pid=args.id, require_id=args.multi_drop, warnings=warnings_override)
 
     if args.cmd:
-        analyzer = Analyzer(PROBES[name], pid=args.id, require_id=args.multi_drop)
+        analyzer = Analyzer(PROBES[name], pid=args.id, require_id=args.multi_drop, warnings=warnings_override)
         for command in args.cmd:
             _offline_command(analyzer, command)
         return 0
 
-    return run_serial(name, args.port, args.baud, pid=args.id, require_id=args.multi_drop)
+    return run_serial(name, args.port, args.baud, pid=args.id, require_id=args.multi_drop, warnings=warnings_override)
 
 
 if __name__ == "__main__":

@@ -30,27 +30,27 @@ SERIAL_CONFIG = {
 SENSOR_CONFIG = {
     "\xAB": {
         "name": "Thermo 43C",
-        "commands": ["so2"],
+        "commands": ["so2", "flags"],
     },
 
     "\xAA": {
         "name": "Thermo 42C",
-        "commands": ["no", "no2", "nox"],
+        "commands": ["no", "no2", "nox", "flags"],
     },
 
     "\xB0": {
         "name": "Thermo 48C",
-        "commands": ["co"],
+        "commands": ["co", "flags"],
     },
 
     "\xB1": {
         "name": "Thermo 48I",
-        "commands": ["co"],
+        "commands": ["co", "flags"],
     },
 
     "\xB2": {
         "name": "Thermo 49I",
-        "commands": ["o3"],
+        "commands": ["o3", "flags"],
     },
 }
 
@@ -59,7 +59,12 @@ SENSOR_CONFIG = {
 # PROCESAMIENTO DE COMANDOS
 # =====================================================
 
-def send_command(command: str, device_id: int = None, multi_drop: bool = False) -> str:
+def send_command(
+    command: str,
+    device_id: int = None,
+    multi_drop: bool = False,
+    flags: str = "00000000",
+) -> str:
     if not command:
         return ""
 
@@ -83,7 +88,10 @@ def send_command(command: str, device_id: int = None, multi_drop: bool = False) 
 
     if init_cmd not in SENSOR_CONFIG:
         if device_id is not None:
-            sensor = {"name": f"Thermo ID {device_id}", "commands": ["no", "no2", "nox", "so2", "co", "o3"]}
+            sensor = {
+                "name": f"Thermo ID {device_id}",
+                "commands": ["no", "no2", "nox", "so2", "co", "o3", "flags"],
+            }
         else:
             return "bad cmd\r\n"
     else:
@@ -92,12 +100,15 @@ def send_command(command: str, device_id: int = None, multi_drop: bool = False) 
     if sensor_command not in sensor["commands"]:
         return "bad cmd\r\n"
 
+    if sensor_command == "flags":
+        return f"flags {flags}\r\nsum 0438\r\n"
+
     concentration = random.uniform(-1.0, 10.0)
 
     return f"{sensor_command} {concentration:.3E} ppb\r\nsum 0438\r\n"
 
 
-def self_test(device_id: int = 42, multi_drop: bool = True) -> int:
+def self_test(device_id: int = 42, multi_drop: bool = True, flags: str = "00000000") -> int:
     """Prueba offline de filtrado por ID y silenciamiento en bus RS-485."""
     addr_own = chr(device_id + 128)
     other_id = 43 if device_id != 43 else 42
@@ -108,6 +119,7 @@ def self_test(device_id: int = 42, multi_drop: bool = True) -> int:
 
     cases = [
         (f"{addr_own}{own_cmd}\r", True, "own ID"),
+        (f"{addr_own}flags\r", True, "own ID flags"),
         (f"{addr_other}{other_cmd}\r", False, "other Thermo ID"),
         ("T 400 O3\r", False, "foreign API frame"),
         (f"{addr_own}bad\r", True, "own ID invalid command"),
@@ -117,7 +129,7 @@ def self_test(device_id: int = 42, multi_drop: bool = True) -> int:
     print("-" * 60)
     failures = 0
     for frame, expect_reply, label in cases:
-        resp = send_command(frame, device_id=device_id, multi_drop=multi_drop)
+        resp = send_command(frame, device_id=device_id, multi_drop=multi_drop, flags=flags)
         has_reply = bool(resp)
         status = "OK" if has_reply == expect_reply else "FAIL"
         if status == "FAIL":
@@ -131,7 +143,7 @@ def self_test(device_id: int = 42, multi_drop: bool = True) -> int:
 # SIMULADOR SERIAL
 # =====================================================
 
-def run_simulator(device_id: int = None, multi_drop: bool = False):
+def run_simulator(device_id: int = None, multi_drop: bool = False, flags: str = "00000000"):
     if serial is None:
         print("ERROR: falta pyserial. Instala con:  pip install pyserial")
         return 1
@@ -172,7 +184,7 @@ def run_simulator(device_id: int = None, multi_drop: bool = False):
                     print(f"RX: {repr(command)}")
 
                     # Procesar comando
-                    response = send_command(command, device_id=device_id, multi_drop=multi_drop)
+                    response = send_command(command, device_id=device_id, multi_drop=multi_drop, flags=flags)
 
                     # Enviar respuesta solo si hay contenido (silencio en bus multi-drop)
                     if response:
@@ -203,6 +215,7 @@ if __name__ == "__main__":
     parser.add_argument("--baudrate", type=int, default=9600, help="Baudrate (default: 9600)")
     parser.add_argument("--id", type=int, default=None, help="ID Thermo (0..127); filtra por id+128 y silencia IDs ajenos")
     parser.add_argument("--multi-drop", action="store_true", help="Modo bus RS-485 multi-drop: silencia tramas ajenas")
+    parser.add_argument("--flags", default="00000000", help="Valor hex de flags internos para comando 'flags' (default: 00000000)")
     parser.add_argument("--self-test", action="store_true", help="Prueba offline sin abrir el puerto serial")
     args = parser.parse_args()
 
@@ -211,9 +224,9 @@ if __name__ == "__main__":
 
     if args.self_test:
         test_id = 42 if args.id is None else args.id
-        raise SystemExit(self_test(device_id=test_id, multi_drop=True))
+        raise SystemExit(self_test(device_id=test_id, multi_drop=True, flags=args.flags))
 
     SERIAL_CONFIG["port"] = args.port
     SERIAL_CONFIG["baudrate"] = args.baudrate
 
-    raise SystemExit(run_simulator(device_id=args.id, multi_drop=args.multi_drop))
+    raise SystemExit(run_simulator(device_id=args.id, multi_drop=args.multi_drop, flags=args.flags))

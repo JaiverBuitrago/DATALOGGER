@@ -1,5 +1,6 @@
 #include "APIDriver.h"
 
+#include "AlarmManager.h"
 #include "PortManager.h"
 #include "data_security.h"
 #include "storage.h"
@@ -19,6 +20,7 @@
  * ========================================================= */
 
 #define API_COMMAND_PERIOD_MS              5000U
+#define API_WARNING_PERIOD_MS             30000U
 #define API_COMMAND_TIMEOUT_MS              800U
 
 /*
@@ -1317,6 +1319,7 @@ static void Api_ProcessMeasurement(
     }
 
     apiDiagnostics.responseCount++;
+    AlarmManager_ReportCommOk(port);
 
     if (valueUnknown)
     {
@@ -1481,6 +1484,172 @@ static void API101A_ProcessH2S(
     Api_ProcessMeasurement(port, API_MODEL_101A, 0U, data, length);
 }
 
+static char Api_ToUpperAscii(char c)
+{
+    if ((c >= 'a') && (c <= 'z'))
+    {
+        return (char)(c - ('a' - 'A'));
+    }
+    return c;
+}
+
+static bool Api_ContainsNoCase(const char *haystack, const char *needle)
+{
+    size_t needleLen;
+
+    if ((haystack == NULL) || (needle == NULL))
+    {
+        return false;
+    }
+
+    needleLen = strlen(needle);
+    if (needleLen == 0U)
+    {
+        return true;
+    }
+
+    for (const char *p = haystack; *p != '\0'; p++)
+    {
+        size_t i = 0U;
+        while ((i < needleLen) && (p[i] != '\0') &&
+               (Api_ToUpperAscii(p[i]) == Api_ToUpperAscii(needle[i])))
+        {
+            i++;
+        }
+        if (i == needleLen)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void Api_AppendSummaryTag(char *summary, size_t maxSize, const char *tag)
+{
+    size_t curLen;
+    size_t tagLen;
+
+    if ((summary == NULL) || (tag == NULL) || (maxSize == 0U))
+    {
+        return;
+    }
+
+    curLen = strlen(summary);
+    tagLen = strlen(tag);
+
+    if (curLen == 0U)
+    {
+        if (tagLen < maxSize)
+        {
+            memcpy(summary, tag, tagLen + 1U);
+        }
+        return;
+    }
+
+    if ((curLen + 1U + tagLen) < maxSize)
+    {
+        summary[curLen] = ',';
+        memcpy(&summary[curLen + 1U], tag, tagLen + 1U);
+    }
+}
+
+static void Api_ProcessWarnings(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    char buf[API_MAX_RESPONSE_SIZE + 1U];
+    uint16_t copyLen;
+    char *start;
+    size_t len;
+    uint32_t mask = 0U;
+    char summary[16];
+
+    if ((port >= API_PORT_COUNT) || (data == NULL) || (length == 0U))
+    {
+        return;
+    }
+
+    copyLen = (length > API_MAX_RESPONSE_SIZE) ? API_MAX_RESPONSE_SIZE : length;
+    memcpy(buf, data, copyLen);
+    buf[copyLen] = '\0';
+
+    start = buf;
+    while ((*start == ' ') || (*start == '\t') || (*start == '\r') || (*start == '\n'))
+    {
+        start++;
+    }
+
+    len = strlen(start);
+    while ((len > 0U) &&
+           ((start[len - 1U] == ' ') || (start[len - 1U] == '\t') ||
+            (start[len - 1U] == '\r') || (start[len - 1U] == '\n')))
+    {
+        start[--len] = '\0';
+    }
+
+    summary[0] = '\0';
+
+    if ((len > 0U) &&
+        !Api_ContainsNoCase(start, "NO WARNINGS") &&
+        !Api_ContainsNoCase(start, "NONE") &&
+        !((len == 2U) && (Api_ToUpperAscii(start[0]) == 'O') && (Api_ToUpperAscii(start[1]) == 'K')))
+    {
+        bool hasTmpTag = false;
+
+        if (Api_ContainsNoCase(start, "SAMPLE FLOW"))
+        {
+            mask |= (1UL << 0);
+            Api_AppendSummaryTag(summary, sizeof(summary), "FLW");
+        }
+        if (Api_ContainsNoCase(start, "PHOTO REF"))
+        {
+            mask |= (1UL << 1);
+            Api_AppendSummaryTag(summary, sizeof(summary), "REF");
+        }
+        if (Api_ContainsNoCase(start, "SAMPLE PRESS"))
+        {
+            mask |= (1UL << 2);
+            Api_AppendSummaryTag(summary, sizeof(summary), "PRS");
+        }
+        if (Api_ContainsNoCase(start, "SAMPLE TEMP"))
+        {
+            mask |= (1UL << 3);
+            Api_AppendSummaryTag(summary, sizeof(summary), "TMP");
+            hasTmpTag = true;
+        }
+        if (Api_ContainsNoCase(start, "O3 GEN") || Api_ContainsNoCase(start, "LAMP"))
+        {
+            mask |= (1UL << 4);
+            Api_AppendSummaryTag(summary, sizeof(summary), "LMP");
+        }
+        if (Api_ContainsNoCase(start, "TEMP"))
+        {
+            mask |= (1UL << 5);
+            if (!hasTmpTag)
+            {
+                Api_AppendSummaryTag(summary, sizeof(summary), "TMP");
+            }
+        }
+
+        if (mask == 0U)
+        {
+            const char *msg = start;
+            if (((msg[0] == 'W') || (msg[0] == 'w')) && (msg[1] == ' '))
+            {
+                msg += 2;
+            }
+            mask = (1UL << 31);
+            (void)snprintf(summary, sizeof(summary), "%.15s", msg);
+        }
+    }
+
+    AlarmManager_ReportCommOk(port);
+    AlarmManager_ReportSensorStatus(port, mask, mask, summary);
+}
+
 
 /* =========================================================
  * Tramas TX completas: "T <id> <gas>" + CR
@@ -1531,68 +1700,89 @@ static const uint8_t api101a_h2s_tx[] =
     'T', ' ', '1', '0', '1', ' ', 'H', '2', 'S', 0x0DU
 };
 
+static const uint8_t api_warning_tx[] =
+{
+    'W', 0x0DU
+};
+
 
 /* =========================================================
  * Descriptores de comandos
  * ========================================================= */
 
-#define API_COMMAND_CONFIG(txArray, callbackFunction) \
-{                                                     \
-    .txData = (txArray),                              \
-    .txLength = (uint16_t)sizeof(txArray),            \
-    .periodMs = API_COMMAND_PERIOD_MS,                \
-    .timeoutMs = API_COMMAND_TIMEOUT_MS,              \
-    .maxResponseSize = API_MAX_RESPONSE_SIZE,         \
-    .ProcessResponse = (callbackFunction),            \
-    .rxMode = SENSOR_RX_IDLE,                         \
-    .responseLength = 0U,                             \
-    .terminator = 0U,                                 \
-    .idleTimeoutMs = 0U                               \
+#define API_COMMAND_CONFIG_FULL(txArray, period, callbackFunction, ignoreAlarm) \
+{                                                                               \
+    .txData = (txArray),                                                        \
+    .txLength = (uint16_t)sizeof(txArray),                                      \
+    .periodMs = (period),                                                       \
+    .timeoutMs = API_COMMAND_TIMEOUT_MS,                                        \
+    .maxResponseSize = API_MAX_RESPONSE_SIZE,                                   \
+    .ProcessResponse = (callbackFunction),                                      \
+    .rxMode = SENSOR_RX_IDLE,                                                   \
+    .responseLength = 0U,                                                       \
+    .terminator = 0U,                                                           \
+    .idleTimeoutMs = 0U,                                                        \
+    .ignoreCommAlarm = (ignoreAlarm)                                            \
 }
+
+#define API_COMMAND_CONFIG(txArray, callbackFunction) \
+    API_COMMAND_CONFIG_FULL(txArray, API_COMMAND_PERIOD_MS, callbackFunction, 0U)
+
+#define API_WARNING_COMMAND_CONFIG() \
+    API_COMMAND_CONFIG_FULL(api_warning_tx, API_WARNING_PERIOD_MS, Api_ProcessWarnings, 1U)
 
 static const SensorCommand_t api400a_commands[] =
 {
-    API_COMMAND_CONFIG(api400a_o3_tx, API400A_ProcessO3)
+    API_COMMAND_CONFIG(api400a_o3_tx, API400A_ProcessO3),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api400e_commands[] =
 {
-    API_COMMAND_CONFIG(api400e_o3_tx, API400E_ProcessO3)
+    API_COMMAND_CONFIG(api400e_o3_tx, API400E_ProcessO3),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api100a_commands[] =
 {
-    API_COMMAND_CONFIG(api100a_so2_tx, API100A_ProcessSO2)
+    API_COMMAND_CONFIG(api100a_so2_tx, API100A_ProcessSO2),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api201a_commands[] =
 {
-    API_COMMAND_CONFIG(api201a_nh3_tx, API201A_ProcessNH3)
+    API_COMMAND_CONFIG(api201a_nh3_tx, API201A_ProcessNH3),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api300eu_commands[] =
 {
-    API_COMMAND_CONFIG(api300eu_co_tx, API300EU_ProcessCO)
+    API_COMMAND_CONFIG(api300eu_co_tx, API300EU_ProcessCO),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api300e_commands[] =
 {
-    API_COMMAND_CONFIG(api300e_co_tx, API300E_ProcessCO)
+    API_COMMAND_CONFIG(api300e_co_tx, API300E_ProcessCO),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api200e_commands[] =
 {
-    API_COMMAND_CONFIG(api200e_no2_tx, API200E_ProcessNO2)
+    API_COMMAND_CONFIG(api200e_no2_tx, API200E_ProcessNO2),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api200eu_commands[] =
 {
-    API_COMMAND_CONFIG(api200eu_no2_tx, API200EU_ProcessNO2)
+    API_COMMAND_CONFIG(api200eu_no2_tx, API200EU_ProcessNO2),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 static const SensorCommand_t api101a_commands[] =
 {
-    API_COMMAND_CONFIG(api101a_h2s_tx, API101A_ProcessH2S)
+    API_COMMAND_CONFIG(api101a_h2s_tx, API101A_ProcessH2S),
+    API_WARNING_COMMAND_CONFIG()
 };
 
 
@@ -1610,8 +1800,29 @@ static const uint8_t *Api_GetTxData(
         (!apiPortCustomIdSet[port]) ||
         (command == NULL) ||
         (command->txData == NULL) ||
-        (command->txLength < 7U) ||
+        (command->txLength == 0U) ||
         (outLength == NULL))
+    {
+        return NULL;
+    }
+
+    if (command->txData[0] == (uint8_t)'W')
+    {
+        int wLen = snprintf(
+            (char *)apiPortTxBuffer[port],
+            API_TX_BUFFER_SIZE,
+            "W %u\r",
+            (unsigned int)apiPortDeviceId[port]
+        );
+        if ((wLen <= 0) || ((size_t)wLen >= API_TX_BUFFER_SIZE))
+        {
+            return NULL;
+        }
+        *outLength = (uint16_t)wLen;
+        return apiPortTxBuffer[port];
+    }
+
+    if ((command->txData[0] != (uint8_t)'T') || (command->txLength < 7U))
     {
         return NULL;
     }
@@ -1653,6 +1864,20 @@ static const uint8_t *Api_GetTxData(
     return apiPortTxBuffer[port];
 }
 
+static void Api_OnCommandError(
+    uint8_t port,
+    uint16_t commandIndex,
+    uint8_t errorType
+)
+{
+    (void)errorType;
+
+    if ((port < API_PORT_COUNT) && (commandIndex == 1U))
+    {
+        AlarmManager_ReportSensorStatus(port, 0U, 0U, "");
+    }
+}
+
 
 /* =========================================================
  * Descriptores independientes de los nueve modelos
@@ -1673,10 +1898,11 @@ const SensorDriver_t API400A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api400a_commands) / sizeof(api400a_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API400E_Driver =
@@ -1688,10 +1914,11 @@ const SensorDriver_t API400E_Driver =
     .commandCount = (uint16_t)(
         sizeof(api400e_commands) / sizeof(api400e_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API100A_Driver =
@@ -1703,10 +1930,11 @@ const SensorDriver_t API100A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api100a_commands) / sizeof(api100a_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API201A_Driver =
@@ -1718,10 +1946,11 @@ const SensorDriver_t API201A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api201a_commands) / sizeof(api201a_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API300EU_Driver =
@@ -1733,10 +1962,11 @@ const SensorDriver_t API300EU_Driver =
     .commandCount = (uint16_t)(
         sizeof(api300eu_commands) / sizeof(api300eu_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API300E_Driver =
@@ -1748,10 +1978,11 @@ const SensorDriver_t API300E_Driver =
     .commandCount = (uint16_t)(
         sizeof(api300e_commands) / sizeof(api300e_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API200E_Driver =
@@ -1763,10 +1994,11 @@ const SensorDriver_t API200E_Driver =
     .commandCount = (uint16_t)(
         sizeof(api200e_commands) / sizeof(api200e_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API200EU_Driver =
@@ -1778,10 +2010,11 @@ const SensorDriver_t API200EU_Driver =
     .commandCount = (uint16_t)(
         sizeof(api200eu_commands) / sizeof(api200eu_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 const SensorDriver_t API101A_Driver =
@@ -1793,10 +2026,11 @@ const SensorDriver_t API101A_Driver =
     .commandCount = (uint16_t)(
         sizeof(api101a_commands) / sizeof(api101a_commands[0])
     ),
-    .Init       = APIDriver_Init,
-    .Tick       = APIDriver_Tick,
-    .ForceFlush = APIDriver_ForceFlush,
-    .GetTxData  = Api_GetTxData
+    .Init           = APIDriver_Init,
+    .Tick           = APIDriver_Tick,
+    .ForceFlush     = APIDriver_ForceFlush,
+    .OnCommandError = Api_OnCommandError,
+    .GetTxData      = Api_GetTxData
 };
 
 

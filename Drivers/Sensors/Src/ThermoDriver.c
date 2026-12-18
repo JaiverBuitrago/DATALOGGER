@@ -1,5 +1,6 @@
 #include "ThermoDriver.h"
 
+#include "AlarmManager.h"
 #include "PortManager.h"
 #include "data_security.h"
 #include "storage.h"
@@ -19,6 +20,7 @@
  * ========================================================= */
 
 #define THERMO_COMMAND_PERIOD_MS          5000U
+#define THERMO_FLAGS_PERIOD_MS           30000U
 #define THERMO_COMMAND_TIMEOUT_MS          500U
 #define THERMO_MAX_RESPONSE_SIZE             64U
 
@@ -1122,6 +1124,8 @@ static void Thermo_ProcessMeasurement(
         return;
     }
 
+    AlarmManager_ReportCommOk(port);
+
     {
         char valText[20];
         if (Thermo_FormatConcentration(concentration, valText, sizeof(valText)))
@@ -1317,6 +1321,69 @@ static void Thermo49I_ProcessO3(
     );
 }
 
+static void Thermo_ProcessFlags(
+    uint8_t port,
+    const uint8_t *data,
+    uint16_t length
+)
+{
+    char buf[THERMO_MAX_RESPONSE_SIZE + 1U];
+    uint16_t copyLen;
+    const char *p;
+
+    if ((port >= THERMO_PORT_COUNT) || (data == NULL) || (length == 0U))
+    {
+        return;
+    }
+
+    copyLen = (length > THERMO_MAX_RESPONSE_SIZE) ? THERMO_MAX_RESPONSE_SIZE : length;
+    memcpy(buf, data, copyLen);
+    buf[copyLen] = '\0';
+
+    p = buf;
+    while (*p != '\0')
+    {
+        if (((p == buf) || (p[-1] == ' ') || (p[-1] == '\t') || (p[-1] == '\r') || (p[-1] == '\n')) &&
+            ((p[0] == 'f') || (p[0] == 'F')) &&
+            ((p[1] == 'l') || (p[1] == 'L')) &&
+            ((p[2] == 'a') || (p[2] == 'A')) &&
+            ((p[3] == 'g') || (p[3] == 'G')) &&
+            ((p[4] == 's') || (p[4] == 'S')) &&
+            ((p[5] == ' ') || (p[5] == '\t')))
+        {
+            const char *hexPtr = p + 6;
+            char *endPtr = NULL;
+            unsigned long parsedFlags;
+
+            while ((*hexPtr == ' ') || (*hexPtr == '\t'))
+            {
+                hexPtr++;
+            }
+
+            parsedFlags = strtoul(hexPtr, &endPtr, 16);
+            if ((endPtr != NULL) && (endPtr != hexPtr))
+            {
+                uint32_t flags = (uint32_t)parsedFlags;
+                char summary[16];
+
+                if (flags == 0U)
+                {
+                    summary[0] = '\0';
+                }
+                else
+                {
+                    (void)snprintf(summary, sizeof(summary), "FLG:%08lX", (unsigned long)flags);
+                }
+
+                AlarmManager_ReportCommOk(port);
+                AlarmManager_ReportSensorStatus(port, flags, flags, summary);
+                return;
+            }
+        }
+        p++;
+    }
+}
+
 
 /* =========================================================
  * Tramas TX completas
@@ -1363,24 +1430,61 @@ static const uint8_t thermo49i_o3_tx[] =
     0xB2U, 'o', '3', 0x0DU
 };
 
+/* Comando por modelo para lectura de flags internos */
+static const uint8_t thermo43c_flags_tx[] =
+{
+    0xABU, 'f', 'l', 'a', 'g', 's', 0x0DU
+};
+
+static const uint8_t thermo42c_flags_tx[] =
+{
+    0xAAU, 'f', 'l', 'a', 'g', 's', 0x0DU
+};
+
+static const uint8_t thermo48c_flags_tx[] =
+{
+    0xB0U, 'f', 'l', 'a', 'g', 's', 0x0DU
+};
+
+static const uint8_t thermo48i_flags_tx[] =
+{
+    0xB1U, 'f', 'l', 'a', 'g', 's', 0x0DU
+};
+
+static const uint8_t thermo49c_flags_tx[] =
+{
+    0xB1U, 'f', 'l', 'a', 'g', 's', 0x0DU
+};
+
+static const uint8_t thermo49i_flags_tx[] =
+{
+    0xB2U, 'f', 'l', 'a', 'g', 's', 0x0DU
+};
+
 
 /* =========================================================
  * Descriptores de comandos
  * ========================================================= */
 
-#define THERMO_COMMAND_CONFIG(txArray, callbackFunction) \
-{                                                        \
-    .txData = (txArray),                                 \
-    .txLength = (uint16_t)sizeof(txArray),               \
-    .periodMs = THERMO_COMMAND_PERIOD_MS,                \
-    .timeoutMs = THERMO_COMMAND_TIMEOUT_MS,              \
-    .maxResponseSize = THERMO_MAX_RESPONSE_SIZE,         \
-    .ProcessResponse = (callbackFunction),               \
-    .rxMode = SENSOR_RX_IDLE,                            \
-    .responseLength = 0U,                                \
-    .terminator = 0U,                                    \
-    .idleTimeoutMs = 0U                                  \
+#define THERMO_COMMAND_CONFIG_PERIOD(txArray, period, callbackFunction) \
+{                                                                       \
+    .txData = (txArray),                                                \
+    .txLength = (uint16_t)sizeof(txArray),                              \
+    .periodMs = (period),                                               \
+    .timeoutMs = THERMO_COMMAND_TIMEOUT_MS,                             \
+    .maxResponseSize = THERMO_MAX_RESPONSE_SIZE,                        \
+    .ProcessResponse = (callbackFunction),                              \
+    .rxMode = SENSOR_RX_IDLE,                                           \
+    .responseLength = 0U,                                               \
+    .terminator = 0U,                                                   \
+    .idleTimeoutMs = 0U                                                 \
 }
+
+#define THERMO_COMMAND_CONFIG(txArray, callbackFunction) \
+    THERMO_COMMAND_CONFIG_PERIOD(txArray, THERMO_COMMAND_PERIOD_MS, callbackFunction)
+
+#define THERMO_FLAGS_COMMAND_CONFIG(txArray) \
+    THERMO_COMMAND_CONFIG_PERIOD(txArray, THERMO_FLAGS_PERIOD_MS, Thermo_ProcessFlags)
 
 /* Thermo 43C */
 static const SensorCommand_t thermo43c_commands[] =
@@ -1388,7 +1492,8 @@ static const SensorCommand_t thermo43c_commands[] =
     THERMO_COMMAND_CONFIG(
         thermo43c_so2_tx,
         Thermo43C_ProcessSO2
-    )
+    ),
+    THERMO_FLAGS_COMMAND_CONFIG(thermo43c_flags_tx)
 };
 
 /* Thermo 42C */
@@ -1402,7 +1507,8 @@ static const SensorCommand_t thermo42c_commands[] =
     THERMO_COMMAND_CONFIG(
         thermo42c_nox_tx,
         Thermo42C_ProcessNOX
-    )
+    ),
+    THERMO_FLAGS_COMMAND_CONFIG(thermo42c_flags_tx)
 };
 
 /* Thermo 48C */
@@ -1411,7 +1517,8 @@ static const SensorCommand_t thermo48c_commands[] =
     THERMO_COMMAND_CONFIG(
         thermo48c_co_tx,
         Thermo48C_ProcessCO
-    )
+    ),
+    THERMO_FLAGS_COMMAND_CONFIG(thermo48c_flags_tx)
 };
 
 /* Thermo 48I */
@@ -1420,7 +1527,8 @@ static const SensorCommand_t thermo48i_commands[] =
     THERMO_COMMAND_CONFIG(
         thermo48i_co_tx,
         Thermo48I_ProcessCO
-    )
+    ),
+    THERMO_FLAGS_COMMAND_CONFIG(thermo48i_flags_tx)
 };
 
 /* Thermo 49C */
@@ -1429,7 +1537,8 @@ static const SensorCommand_t thermo49c_commands[] =
     THERMO_COMMAND_CONFIG(
         thermo49c_o3_tx,
         Thermo49C_ProcessO3
-    )
+    ),
+    THERMO_FLAGS_COMMAND_CONFIG(thermo49c_flags_tx)
 };
 
 /* Thermo 49I */
@@ -1438,7 +1547,8 @@ static const SensorCommand_t thermo49i_commands[] =
     THERMO_COMMAND_CONFIG(
         thermo49i_o3_tx,
         Thermo49I_ProcessO3
-    )
+    ),
+    THERMO_FLAGS_COMMAND_CONFIG(thermo49i_flags_tx)
 };
 
 

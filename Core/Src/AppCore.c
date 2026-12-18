@@ -17,6 +17,7 @@
 #include "Ssd1315Oled.h"
 #include "UiButtons.h"
 #include "OledUi.h"
+#include "AlarmManager.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -194,6 +195,10 @@ void AppCore_ApplyConfig(void)
 
     PortManager_ResetAll();
     DataSecurity_ClearDriverRefs();
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        AlarmManager_ClearPort(i);
+    }
 
     /* Inicialización selectiva y genérica de drivers activos */
     for (uint8_t i = 0U; i < s_initHookCount; i++)
@@ -329,6 +334,9 @@ void AppCore_Init(void)
     /* Initialize 4 physical UI navigation buttons */
     UiButtons_Init();
 
+    /* Initialize Central Alarm Manager */
+    AlarmManager_Init();
+
     /* Initialize OLED UI state machine */
     OledUi_Init();
 
@@ -454,6 +462,7 @@ void AppCore_Process(void)
     /* En RUN (flushAll == false) se acumula y se escribe por lotes;
        en PAUSE (flushAll == true) se vacía toda la cola de inmediato. */
     DataSecurity_Process(!currentAcquisitionState);
+    AlarmManager_Process();
 
     /* Forzar pausa automática solo si la cola sigue llena tras intentar guardar */
     if (acquisitionActive && DataSecurity_IsQueueFull())
