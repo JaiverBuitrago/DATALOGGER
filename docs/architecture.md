@@ -12,8 +12,10 @@ Toda la memoria es estática.
 
 ```mermaid
 flowchart TB
-    subgraph APP["Aplicación"]
-        MAIN["main.c<br/>RUN / PAUSE · LEDs · orquestación"]
+    subgraph APP["Aplicación y Configuración"]
+        MAIN["main.c<br/>Init CubeMX/HAL mínimo"]
+        AC["AppCore · AppConfig · ConfigNvm<br/>RUN / PAUSE · NVM Bank 2 · LEDs"]
+        UI["OledUi · Ssd1315Oled · UiButtons<br/>ConsoleCli (COM3)"]
     end
 
     subgraph SERVICES["Servicios"]
@@ -34,23 +36,28 @@ flowchart TB
         GPIO["GPIO · EXTI · LEDs"]
     end
 
-    MAIN --> PM
-    MAIN --> STG
-    MAIN --> RTCS
+    MAIN --> AC
+    AC --> PM
+    AC --> STG
+    AC --> RTCS
+    AC --> UI
     PM --> TH
     PM --> LB
     TH --> STG
     UART --> PM
     SPI --> STG
     I2C --> RTCS
-    GPIO --> MAIN
+    I2C --> UI
+    GPIO --> AC
 ```
 
 ### Separación de responsabilidades
 
 | Componente | Sabe | No sabe |
 | :--- | :--- | :--- |
-| `main.c` | Cuándo se adquiere, estado del sistema | Protocolos de sensor |
+| `main.c` | Inicialización CubeMX/HAL y delegación a `AppCore` | Lógica de aplicación o protocolos |
+| `AppCore` / `AppConfig` / `ConfigNvm` | Estado `RUN`/`PAUSE`, NVM Bank 2 y reconfiguración | Protocolos de sensor |
+| `OledUi` / `ConsoleCli` | Interfaz local (`SSD1315` + 4 botones) y CLI `COM3` | Detalles de UART/DMA |
 | `PortManager` | Cómo transportar bytes y planificar comandos | Qué significan los datos |
 | Driver de sensor | Qué enviar, cómo parsear y validar | Detalles de UART/DMA |
 | `Storage` | Cómo montar y escribir en FAT | Origen o formato de los datos |

@@ -45,25 +45,30 @@ flowchart LR
     end
 
     subgraph CORE["STM32H563ZI · Bare-Metal (64 MHz)"]
+        APP["AppCore · AppConfig<br/>ConfigNvm (Bank 2 A/B)"]
         PM["PortManager<br/>PortTransportOps_t · Ping-Pong RX"]
-        DRV["Drivers (SensorDriver_t)<br/>Thermo · API · Partisol · BAM1020"]
+        DRV["Drivers (DriverCatalog)<br/>Thermo · API · Partisol · BAM1020"]
         SEC["DataSecurity<br/>Cola 160 filas · Coalescing · Backoff"]
         RTC["RTC Service<br/>DS3231 (I2C1)"]
         ST["Storage<br/>FatFs (SPI1 + GPDMA)"]
+        UI["OledUi · Ssd1315Oled<br/>UiButtons (4 GPIOs)"]
     end
 
     SD[("microSD<br/>P<n>_<MODELO>.csv")]
-    PC["Consola COM3<br/>115200 8N1"]
+    PC["Consola CLI COM3<br/>115200 8N1"]
+    OLED["OLED SSD1315 (I2C1)<br/>+ 4 Botones"]
 
     RS232 --> PM
     RS485 --> PM
     USB --> PM
     ETH --> PM
+    APP <--> PM
     PM <--> DRV
     RTC --> DRV
     DRV --> SEC
     SEC --> ST --> SD
     CORE --> PC
+    UI <--> OLED
 ```
 
 ### Mapa de Puertos e Interfaces (`PortManager`)
@@ -101,7 +106,13 @@ Documentación técnica detallada: **[Arquitectura](docs/architecture.md)** · *
 - **USB Host CDC-ACM (`PORT_USB`):** pila `USBX UX_STANDALONE` con pool estático de 16 KB, ring buffers protegidos por `PRIMASK` y `SET_LINE_CODING` no bloqueante en EP0.
 - **Ethernet (`PORT_ETH`):** `HAL_ETH` + `LAN8742` + mini-motor bare-metal `EthTransport` (IPv4, ARP, ICMP Echo/ping, UDP y TCP cliente) con recuperación automática ante `HAL_ETH_STATE_ERROR`.
 
-### D. Ecosistema de Simulación y Pruebas HIL (`ZProbe/` + `tools/`)
+### D. Configuración Dinámica, NVM, CLI y UI Local (`OLED + 4 Botones`)
+- **Orquestación desacoplada (`AppCore` + `DriverCatalog` + `AppConfig`):** `main.c` mínimo; inicialización y `Tick()` selectivos mediante hooks genéricos solo para los drivers/transportes activos. Catálogo de 17 sensores con validación de compatibilidad por puerto/transporte.
+- **Persistencia No Volátil (`ConfigNvm`):** almacenamiento A/B fail-safe en Flash Bank 2 (sectores `126`/`127`, `16 KB` reservados en el linker script) con CRC-32 software y fallback automático a defaults.
+- **UI Local (`Ssd1315Oled` + `UiButtons` + `OledUi`):** pantalla OLED `SSD1315` 128×64 compartiendo `I2C1` con `DS3231` (flush por página sucia) y 4 botones (`OK=PF13`, `BACK=PF14`, `HOME=PF15`, `NEXT=PE9` con pull-up interno y debounce `30 ms`). Home (`HH:MM`, `State: RUN/STOP`, SD/cola, puertos activos), submenús `RS-232` (`P1..P5`), `RS-485` (`1..3 device`), `USB`, `ETH`, `RTC` (`[Apply]`) y modal obligatorio `SAVE CHANGES?` (`>SAVE` / `>DISCARD`).
+- **Consola CLI (`ConsoleCli`):** comandos por `USART3` (`COM3`) (`help`, `status`, `drivers`, `port list`, `port set`, `cfg save/load/reset`, `acq run/pause`).
+
+### E. Ecosistema de Simulación y Pruebas HIL (`ZProbe/` + `tools/`)
 - Simuladores Python con `--self-test` offline: `Thermo.py`, `API.py`, `Partisol.py`, `BAM1020.py` (`8/8 PASS`) y `EthSensorSim.py` (TCP/UDP loopback).
 - Script unificado `tools/hil_loop.ps1` para compilación (`0 errors, 0 warnings`), flasheo SWD, monitoreo `COM3` y depuración `debug-crash`.
 
@@ -112,10 +123,12 @@ Documentación técnica detallada: **[Arquitectura](docs/architecture.md)** · *
 ```text
 DATALOGGER/
 ├── Core/
-│   ├── Inc/                  main.h, PortManager.h, UsbTransport.h, EthTransport.h, ux_user.h
-│   └── Src/                  main.c, PortManager.c, UsbTransport.c, EthTransport.c, stm32h5xx_it.c
+│   ├── Inc/                  main.h, AppCore.h, AppConfig.h, ConfigNvm.h, ConsoleCli.h,
+│   │                         OledUi.h, Ssd1315Oled.h, UiButtons.h, PortManager.h, UsbTransport.h, EthTransport.h
+│   └── Src/                  main.c, AppCore.c, AppConfig.c, ConfigNvm.c, ConsoleCli.c,
+│                             OledUi.c, Ssd1315Oled.c, UiButtons.c, PortManager.c, UsbTransport.c, EthTransport.c
 ├── Drivers/
-│   ├── Sensors/              SensorDriver.h, ThermoDriver, APIDriver, PartisolDriver, BAM1020Driver
+│   ├── Sensors/              SensorDriver.h, DriverCatalog, ThermoDriver, APIDriver, PartisolDriver, BAM1020Driver
 │   ├── STORAGE/              data_security.c/.h, storage.c/.h
 │   ├── SD_SPI/ · FatFs/      Driver microSD por SPI1 + sistema de archivos FAT
 │   ├── RTC_I2C/              DS3231 + servicio de hora cacheada
