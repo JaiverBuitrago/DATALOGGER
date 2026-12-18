@@ -27,7 +27,10 @@ typedef enum
     SD_DMA_TIMEOUT,
 
     /* Busy */
-    SD_BUSY_TIMEOUT
+    SD_BUSY_TIMEOUT,
+
+    /* CSD */
+    SD_CMD9_ERROR
 
 } SD_Status_t;
 
@@ -38,6 +41,8 @@ uint8_t SD_WaitReady(void);
 SD_Status_t SD_Sync(void);
 
 SD_Status_t SD_ReadOCR(uint32_t *ocr);
+
+SD_Status_t SD_GetSectorCount(uint32_t *sectorCount);
 
 SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer);
 

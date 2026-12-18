@@ -159,6 +159,19 @@ DRESULT disk_ioctl(
                 case CTRL_SYNC:
                     return (SD_Sync() == SD_OK) ? RES_OK : RES_ERROR;
 
+                case GET_SECTOR_COUNT:
+                {
+                    uint32_t sectorCount = 0U;
+
+                    if (SD_GetSectorCount(&sectorCount) != SD_OK)
+                    {
+                        return RES_ERROR;
+                    }
+
+                    *(DWORD *)buff = sectorCount;
+                    return RES_OK;
+                }
+
                 case GET_SECTOR_SIZE:
                     *(WORD *)buff = 512;
                     return RES_OK;

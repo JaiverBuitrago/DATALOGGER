@@ -20,57 +20,6 @@ $ELF_PATH    = "$WORKSPACE\PROJECTS\DATALOGGER\Debug\DATALOGGER.elf"
 
 # --- AJUSTA ESTOS DOS PUERTOS COM SEGÚN TU ADMINISTRADOR DE DISPOSITIVOS ---
 $STLINK_COM  = "COM3"   # STMicroelectronics STLink Virtual COM Port (COM1 de la Nucleo)
-$THERMO_COM  = "COM5"   # Adaptador USB-RS232 conectado a PORT_5
-
-# --- SIMULADOR THERMO PERSISTENTE ---
-$THERMO_SCRIPT = Join-Path $PROJECT_DIR "ZProbe\Thermo.py"
-$THERMO_LOG    = Join-Path $PROJECT_DIR "ZProbe\thermo_sim.log"
-
-function Get-ThermoSimulatorProcess {
-    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -and ($_.CommandLine -match 'Thermo\.py') }
-}
-
-# Inicia Thermo.py SOLO si no está corriendo ya. Nunca lo detiene ni lo reinicia:
-# el adaptador USB-RS232 de COM5 falla con PermissionError(13) al reabrirse demasiado rápido.
-function Ensure-ThermoSimulator {
-    $existing = Get-ThermoSimulatorProcess
-
-    if ($existing) {
-        Write-Host "[HIL] Thermo.py ya está en marcha (PID $($existing.ProcessId)); no se toca." -ForegroundColor DarkGreen
-        return
-    }
-
-    if (-not (Test-Path $THERMO_SCRIPT)) {
-        throw "No se encontró el simulador: $THERMO_SCRIPT"
-    }
-
-    Write-Host "[HIL] Thermo.py no estaba iniciado; arrancando daemon persistente en $THERMO_COM..." -ForegroundColor Yellow
-    $pythonExe = (Get-Command python -ErrorAction Stop).Source
-
-    Start-Process -FilePath $pythonExe `
-        -ArgumentList @("-u", "`"$THERMO_SCRIPT`"") `
-        -WorkingDirectory (Split-Path $THERMO_SCRIPT) `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $THERMO_LOG `
-        -RedirectStandardError "$THERMO_LOG.err" | Out-Null
-
-    # Espera a que el daemon abra COM5 (banner del simulador en el log).
-    for ($i = 0; $i -lt 20; $i++) {
-        Start-Sleep -Milliseconds 500
-        $running = Get-ThermoSimulatorProcess
-        if (-not $running) {
-            throw "Thermo.py terminó al arrancar. Revisa $THERMO_LOG y $THERMO_LOG.err (COM5 puede necesitar reconectar el adaptador USB-RS232)."
-        }
-        if ((Test-Path $THERMO_LOG) -and
-            (Select-String -Path $THERMO_LOG -Pattern "Esperando comandos" -Quiet)) {
-            Write-Host "[HIL] Thermo.py listo en $THERMO_COM (log: $THERMO_LOG)." -ForegroundColor Green
-            return
-        }
-    }
-
-    throw "Thermo.py sigue vivo pero no abrió $THERMO_COM. Revisa $THERMO_LOG y $THERMO_LOG.err"
-}
 
 function Invoke-Build {
     Write-Host "[HIL] Compilando DATALOGGER/Debug..." -ForegroundColor Cyan
@@ -102,7 +51,6 @@ switch ($Action) {
     "flash" { Invoke-Flash }
     "monitor" { Invoke-Monitor }
     "run" {
-        Ensure-ThermoSimulator
         Invoke-Build
         Invoke-Flash
         Invoke-Monitor

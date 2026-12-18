@@ -237,6 +237,91 @@ SD_Status_t SD_ReadOCR(uint32_t *ocr)
     return SD_OK;
 }
 
+SD_Status_t SD_GetSectorCount(uint32_t *sectorCount)
+{
+    uint8_t csd[16];
+    uint8_t response;
+    uint32_t structure;
+    uint64_t sectors = 0U;
+
+    if (sectorCount == NULL)
+    {
+        return SD_CMD9_ERROR;
+    }
+
+    SD_CS_LOW();
+    response = SD_SendCommand(9, 0, 0x01);
+    if (response != 0x00)
+    {
+        SD_CS_HIGH();
+        SPI_TxRx(0xFF);
+        return SD_CMD9_ERROR;
+    }
+
+    if (SD_WaitToken(0xFE) != SD_OK)
+    {
+        SD_CS_HIGH();
+        SPI_TxRx(0xFF);
+        return SD_DATA_TOKEN_TIMEOUT;
+    }
+
+    for (uint8_t i = 0; i < 16; i++)
+    {
+        csd[i] = SPI_TxRx(0xFF);
+    }
+
+    /* CRC de 16 bits */
+    SPI_TxRx(0xFF);
+    SPI_TxRx(0xFF);
+
+    SD_CS_HIGH();
+    SPI_TxRx(0xFF);
+
+    structure = (uint32_t)(csd[0] >> 6);
+
+    if (structure == 1U)
+    {
+        /* CSD v2.0 (SDHC/SDXC): capacidad = (c_size + 1) * 512 KB */
+        uint32_t cSize = ((uint32_t)(csd[7] & 0x3FU) << 16) |
+                         ((uint32_t)csd[8] << 8) |
+                          (uint32_t)csd[9];
+
+        sectors = ((uint64_t)cSize + 1U) * 1024U;
+    }
+    else if (structure == 0U)
+    {
+        /* CSD v1.0 (SDSC) */
+        uint32_t readBlLen = (uint32_t)(csd[5] & 0x0FU);
+        uint32_t cSize = ((uint32_t)(csd[6] & 0x03U) << 10) |
+                         ((uint32_t)csd[7] << 2) |
+                         ((uint32_t)(csd[8] & 0xC0U) >> 6);
+        uint32_t cSizeMult = ((uint32_t)(csd[9] & 0x03U) << 1) |
+                             ((uint32_t)(csd[10] & 0x80U) >> 7);
+        uint64_t blocks = ((uint64_t)cSize + 1U) *
+                          (1ULL << (cSizeMult + 2U));
+
+        sectors = (blocks * (1ULL << readBlLen)) / 512ULL;
+    }
+    else
+    {
+        return SD_CMD9_ERROR;
+    }
+
+    if (sectors == 0U)
+    {
+        return SD_CMD9_ERROR;
+    }
+
+    if (sectors > 0xFFFFFFFFULL)
+    {
+        sectors = 0xFFFFFFFFULL;
+    }
+
+    *sectorCount = (uint32_t)sectors;
+
+    return SD_OK;
+}
+
 SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer)
 {
     uint8_t response;

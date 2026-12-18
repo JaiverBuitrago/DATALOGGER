@@ -9,3 +9,14 @@ ZProbe/thermo_sim.log.err
 
 # Scrum planning
 .scrum/
+
+# Agentes AI y configuracion local de IDE
+GEMINI.md
+AGENTS.md
+.agent/
+.opencode/
+.settings/
+
+# Artefactos de compilacion (STM32CubeIDE)
+Debug/
+Release/
