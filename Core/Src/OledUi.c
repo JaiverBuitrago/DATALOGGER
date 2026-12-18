@@ -447,7 +447,7 @@ static void OledUi_BuildPortEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1
 
     lines[1][0] = '\0';
 
-    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "%cEstado : %s",
+    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "%cState  : %s",
                    (s_editField == 0U) ? '>' : ' ',
                    pc->active ? "ON" : "OFF");
 
@@ -460,13 +460,13 @@ static void OledUi_BuildPortEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1
         (void)snprintf(lines[4], OLED_UI_COLS + 1U, "%cNodeID : %u",
                        (s_editField == 2U) ? (s_editFieldActive ? '*' : '>') : ' ',
                        (unsigned int)pc->nodeId);
-        (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%c[Volver]",
+        (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%c[Back]",
                        (s_editField == 3U) ? '>' : ' ');
         lines[6][0] = '\0';
     }
     else
     {
-        (void)snprintf(lines[4], OLED_UI_COLS + 1U, "%c[Volver]",
+        (void)snprintf(lines[4], OLED_UI_COLS + 1U, "%c[Back]",
                        (s_editField == 2U) ? '>' : ' ');
         lines[5][0] = '\0';
         lines[6][0] = '\0';
@@ -506,11 +506,11 @@ static void OledUi_BuildConfirmSaveScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS 
 {
     (void)snprintf(lines[0], OLED_UI_COLS + 1U, "   SAVE CHANGES?     ");
     lines[1][0] = '\0';
-    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "Guardar y aplicar");
-    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "cambios en puertos?");
+    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "Save and apply port");
+    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "changes?");
     lines[4][0] = '\0';
-    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "  OK  : Aceptar");
-    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "  BACK: Descartar");
+    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "  OK  : Save");
+    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "  BACK: Discard");
     lines[7][0] = '\0';
     *outInvMask = 0x01U;
 }
@@ -520,11 +520,11 @@ static void OledUi_BuildConfirmResetScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS
 {
     (void)snprintf(lines[0], OLED_UI_COLS + 1U, "   RESET DEFAULTS?   ");
     lines[1][0] = '\0';
-    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "Restaurar fabrica en");
-    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "NVM y puertos?");
+    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "Restore factory");
+    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "NVM and port cfg?");
     lines[4][0] = '\0';
-    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "  OK  : Confirmar");
-    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "  BACK: Cancelar");
+    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "  OK  : Confirm");
+    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "  BACK: Cancel");
     lines[7][0] = '\0';
     *outInvMask = 0x01U;
 }
