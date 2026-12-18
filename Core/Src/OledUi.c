@@ -24,9 +24,10 @@
 #define OLED_UI_CLOCK_REFRESH_MS   500U
 #define OLED_UI_NOTICE_DURATION_MS 1500U
 #define OLED_UI_HOME_ITEM_COUNT    2U
-#define OLED_UI_CONFIG_ITEM_COUNT  5U
+#define OLED_UI_CONFIG_ITEM_COUNT  6U
 #define OLED_UI_RS232_COUNT        5U
 #define OLED_UI_RS485_COUNT        3U
+#define OLED_UI_RTC_FIELD_COUNT    7U
 
 typedef enum
 {
@@ -35,6 +36,7 @@ typedef enum
     OLED_SCREEN_RS232_LIST,
     OLED_SCREEN_RS485_LIST,
     OLED_SCREEN_PORT_EDIT,
+    OLED_SCREEN_RTC_EDIT,
     OLED_SCREEN_CONFIRM_SAVE,
     OLED_SCREEN_CONFIRM_RESET,
     OLED_SCREEN_NOTICE
@@ -60,6 +62,10 @@ static AppConfig_t s_editCfg;
 static PortIndex_t s_selectedPort = PORT_1;
 static uint8_t s_editField = 0U;
 static bool s_editFieldActive = false;
+
+static DS3231_DateTime_t s_editRtc;
+static uint8_t s_rtcField = 0U;
+static bool s_rtcFieldActive = false;
 
 static char s_noticeTitle[OLED_UI_COLS + 1U];
 static char s_noticeMsg[OLED_UI_COLS + 1U];
@@ -358,6 +364,7 @@ static void OledUi_BuildConfigMenuScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS +
         "RS-485",
         "USB",
         "ETH",
+        "RTC",
         "[Reset Defaults]"
     };
 
@@ -484,6 +491,97 @@ static void OledUi_BuildPortEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1
     }
 }
 
+static uint8_t OledUi_DaysInMonth(uint16_t year, uint8_t month)
+{
+    static const uint8_t kDays[12] = { 31U, 28U, 31U, 30U, 31U, 30U, 31U, 31U, 30U, 31U, 30U, 31U };
+    if ((month < 1U) || (month > 12U))
+    {
+        return 31U;
+    }
+    uint8_t d = kDays[month - 1U];
+    bool leap = (((year % 4U) == 0U) && (((year % 100U) != 0U) || ((year % 400U) == 0U)));
+    if ((month == 2U) && leap)
+    {
+        d = 29U;
+    }
+    return d;
+}
+
+static void OledUi_EnterRtcEdit(void)
+{
+    RTC_Service_GetDateTime(&s_editRtc);
+    if ((s_editRtc.year < 2020U) || (s_editRtc.year > 2099U))
+    {
+        s_editRtc.year = 2026U;
+    }
+    if ((s_editRtc.month < 1U) || (s_editRtc.month > 12U))
+    {
+        s_editRtc.month = 1U;
+    }
+    uint8_t maxDay = OledUi_DaysInMonth(s_editRtc.year, s_editRtc.month);
+    if ((s_editRtc.day < 1U) || (s_editRtc.day > maxDay))
+    {
+        s_editRtc.day = 1U;
+    }
+    if (s_editRtc.hours > 23U)
+    {
+        s_editRtc.hours = 0U;
+    }
+    if (s_editRtc.minutes > 59U)
+    {
+        s_editRtc.minutes = 0U;
+    }
+    if (s_editRtc.seconds > 59U)
+    {
+        s_editRtc.seconds = 0U;
+    }
+    if ((s_editRtc.dayOfWeek < 1U) || (s_editRtc.dayOfWeek > 7U))
+    {
+        s_editRtc.dayOfWeek = 1U;
+    }
+
+    s_rtcField = 0U;
+    s_rtcFieldActive = false;
+    OledUi_EnterScreen(OLED_SCREEN_RTC_EDIT);
+}
+
+static void OledUi_BuildRtcEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                      uint8_t *outInvMask)
+{
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "     RTC SETUP       ");
+    *outInvMask = 0x01U;
+
+    (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%cYear  : %04u",
+                   (s_rtcField == 0U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
+                   (unsigned int)s_editRtc.year);
+    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "%cMonth : %02u",
+                   (s_rtcField == 1U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
+                   (unsigned int)s_editRtc.month);
+    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "%cDay   : %02u",
+                   (s_rtcField == 2U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
+                   (unsigned int)s_editRtc.day);
+    (void)snprintf(lines[4], OLED_UI_COLS + 1U, "%cHour  : %02u",
+                   (s_rtcField == 3U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
+                   (unsigned int)s_editRtc.hours);
+    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%cMin   : %02u",
+                   (s_rtcField == 4U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
+                   (unsigned int)s_editRtc.minutes);
+    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "%cSec   : %02u",
+                   (s_rtcField == 5U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
+                   (unsigned int)s_editRtc.seconds);
+    (void)snprintf(lines[7], OLED_UI_COLS + 1U, "%c[Apply]",
+                   (s_rtcField == 6U) ? '>' : ' ');
+
+    if ((s_rtcField < 6U) && s_rtcFieldActive)
+    {
+        *outInvMask |= (uint8_t)(1U << (s_rtcField + 1U));
+    }
+    else if (s_rtcField == 6U)
+    {
+        *outInvMask |= (uint8_t)(1U << 7U);
+    }
+}
+
 static bool OledUi_HasUnsavedChanges(void)
 {
     return (memcmp(&s_editCfg, AppConfig_Get(), sizeof(AppConfig_t)) != 0);
@@ -607,7 +705,10 @@ static void OledUi_HandleConfigMenuButton(UiButtonId_t btn)
                 case 3U: /* ETH */
                     OledUi_EnterPortEdit(PORT_ETH, OLED_SCREEN_CONFIG_MENU);
                     break;
-                case 4U: /* Reset Defaults */
+                case 4U: /* RTC */
+                    OledUi_EnterRtcEdit();
+                    break;
+                case 5U: /* Reset Defaults */
                     OledUi_EnterScreen(OLED_SCREEN_CONFIRM_RESET);
                     break;
                 default:
@@ -785,6 +886,88 @@ static void OledUi_HandlePortEditButton(UiButtonId_t btn)
     }
 }
 
+static void OledUi_HandleRtcEditButton(UiButtonId_t btn)
+{
+    if (s_rtcFieldActive)
+    {
+        if (btn == UI_BTN_NEXT)
+        {
+            switch (s_rtcField)
+            {
+                case 0U:
+                    s_editRtc.year = (s_editRtc.year >= 2099U) ? 2020U : (uint16_t)(s_editRtc.year + 1U);
+                    break;
+                case 1U:
+                    s_editRtc.month = (s_editRtc.month >= 12U) ? 1U : (uint8_t)(s_editRtc.month + 1U);
+                    break;
+                case 2U:
+                {
+                    uint8_t maxDay = OledUi_DaysInMonth(s_editRtc.year, s_editRtc.month);
+                    s_editRtc.day = (s_editRtc.day >= maxDay) ? 1U : (uint8_t)(s_editRtc.day + 1U);
+                    break;
+                }
+                case 3U:
+                    s_editRtc.hours = (s_editRtc.hours >= 23U) ? 0U : (uint8_t)(s_editRtc.hours + 1U);
+                    break;
+                case 4U:
+                    s_editRtc.minutes = (s_editRtc.minutes >= 59U) ? 0U : (uint8_t)(s_editRtc.minutes + 1U);
+                    break;
+                case 5U:
+                    s_editRtc.seconds = (s_editRtc.seconds >= 59U) ? 0U : (uint8_t)(s_editRtc.seconds + 1U);
+                    break;
+                default:
+                    break;
+            }
+            uint8_t maxDay = OledUi_DaysInMonth(s_editRtc.year, s_editRtc.month);
+            if (s_editRtc.day > maxDay)
+            {
+                s_editRtc.day = maxDay;
+            }
+            s_uiDirty = true;
+        }
+        else if ((btn == UI_BTN_OK) || (btn == UI_BTN_BACK))
+        {
+            s_rtcFieldActive = false;
+            s_uiDirty = true;
+        }
+        return;
+    }
+
+    switch (btn)
+    {
+        case UI_BTN_NEXT:
+            s_rtcField = (uint8_t)((s_rtcField + 1U) % OLED_UI_RTC_FIELD_COUNT);
+            s_uiDirty = true;
+            break;
+
+        case UI_BTN_BACK:
+            OledUi_EnterScreen(OLED_SCREEN_CONFIG_MENU);
+            break;
+
+        case UI_BTN_OK:
+            if (s_rtcField < 6U)
+            {
+                s_rtcFieldActive = true;
+                s_uiDirty = true;
+            }
+            else
+            {
+                if (RTC_Service_SetDateTime(&s_editRtc))
+                {
+                    OledUi_ShowNotice("RTC UPDATED", "TIME APPLIED");
+                }
+                else
+                {
+                    OledUi_ShowNotice("RTC ERROR", "I2C WRITE FAILED");
+                }
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
 static void OledUi_HandleConfirmSaveButton(UiButtonId_t btn)
 {
     if (btn == UI_BTN_OK)
@@ -862,6 +1045,9 @@ static void OledUi_HandleButton(UiButtonId_t btn)
             break;
         case OLED_SCREEN_PORT_EDIT:
             OledUi_HandlePortEditButton(btn);
+            break;
+        case OLED_SCREEN_RTC_EDIT:
+            OledUi_HandleRtcEditButton(btn);
             break;
         case OLED_SCREEN_CONFIRM_SAVE:
             OledUi_HandleConfirmSaveButton(btn);
@@ -957,6 +1143,9 @@ static void OledUi_RenderIfNeeded(bool force)
             break;
         case OLED_SCREEN_PORT_EDIT:
             OledUi_BuildPortEditScreen(nextLines, &nextInvMask);
+            break;
+        case OLED_SCREEN_RTC_EDIT:
+            OledUi_BuildRtcEditScreen(nextLines, &nextInvMask);
             break;
         case OLED_SCREEN_CONFIRM_SAVE:
             OledUi_BuildConfirmSaveScreen(nextLines, &nextInvMask);
