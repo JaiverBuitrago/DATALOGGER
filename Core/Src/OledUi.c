@@ -27,7 +27,7 @@
 #define OLED_UI_CONFIG_ITEM_COUNT  6U
 #define OLED_UI_RS232_COUNT        5U
 #define OLED_UI_RS485_COUNT        3U
-#define OLED_UI_RTC_FIELD_COUNT    7U
+#define OLED_UI_RTC_FIELD_COUNT    6U
 
 typedef enum
 {
@@ -317,11 +317,11 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
     (void)RTC_Service_FormatISO(rtcIso, sizeof(rtcIso));
 
     char dateStr[11];
-    char timeStr[9];
+    char timeStr[6];
     memcpy(dateStr, rtcIso, 10U);
     dateStr[10] = '\0';
-    memcpy(timeStr, &rtcIso[11], 8U);
-    timeStr[8] = '\0';
+    memcpy(timeStr, &rtcIso[11], 5U);
+    timeStr[5] = '\0';
 
     if (!sdOk)
     {
@@ -339,7 +339,7 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
     OledUi_CopyTruncated(qBuf, sizeof(qBuf), qEmpty ? "EMPTY" : "PEND");
 
     (void)snprintf(lines[0], OLED_UI_COLS + 1U, "     DATALOGGER      ");
-    (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%-10s %c %-8s",
+    (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%-10s    %c %-5s",
                    dateStr, rtcValid ? ' ' : '*', timeStr);
     lines[2][0] = '\0';
     (void)snprintf(lines[3], OLED_UI_COLS + 1U, "%c %s",
@@ -566,19 +566,17 @@ static void OledUi_BuildRtcEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U
     (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%cMin   : %02u",
                    (s_rtcField == 4U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
                    (unsigned int)s_editRtc.minutes);
-    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "%cSec   : %02u",
-                   (s_rtcField == 5U) ? (s_rtcFieldActive ? '*' : '>') : ' ',
-                   (unsigned int)s_editRtc.seconds);
-    (void)snprintf(lines[7], OLED_UI_COLS + 1U, "%c[Apply]",
-                   (s_rtcField == 6U) ? '>' : ' ');
+    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "%c[Apply]",
+                   (s_rtcField == 5U) ? '>' : ' ');
+    lines[7][0] = '\0';
 
-    if ((s_rtcField < 6U) && s_rtcFieldActive)
+    if ((s_rtcField < 5U) && s_rtcFieldActive)
     {
         *outInvMask |= (uint8_t)(1U << (s_rtcField + 1U));
     }
-    else if (s_rtcField == 6U)
+    else if (s_rtcField == 5U)
     {
-        *outInvMask |= (uint8_t)(1U << 7U);
+        *outInvMask |= (uint8_t)(1U << 6U);
     }
 }
 
@@ -912,9 +910,6 @@ static void OledUi_HandleRtcEditButton(UiButtonId_t btn)
                 case 4U:
                     s_editRtc.minutes = (s_editRtc.minutes >= 59U) ? 0U : (uint8_t)(s_editRtc.minutes + 1U);
                     break;
-                case 5U:
-                    s_editRtc.seconds = (s_editRtc.seconds >= 59U) ? 0U : (uint8_t)(s_editRtc.seconds + 1U);
-                    break;
                 default:
                     break;
             }
@@ -945,13 +940,14 @@ static void OledUi_HandleRtcEditButton(UiButtonId_t btn)
             break;
 
         case UI_BTN_OK:
-            if (s_rtcField < 6U)
+            if (s_rtcField < 5U)
             {
                 s_rtcFieldActive = true;
                 s_uiDirty = true;
             }
             else
             {
+                s_editRtc.seconds = 0U;
                 if (RTC_Service_SetDateTime(&s_editRtc))
                 {
                     OledUi_ShowNotice("RTC UPDATED", "TIME APPLIED");
