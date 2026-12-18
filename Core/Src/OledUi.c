@@ -338,7 +338,7 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
 
     OledUi_CopyTruncated(qBuf, sizeof(qBuf), qEmpty ? "EMPTY" : "PEND");
 
-    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "     DATALOGGER      ");
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "DATALOGGER");
     (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%-10s    %c %-5s",
                    dateStr, rtcValid ? ' ' : '*', timeStr);
     lines[2][0] = '\0';
@@ -1178,14 +1178,23 @@ static void OledUi_RenderIfNeeded(bool force)
             (inv != prevInv) ||
             (strncmp(nextLines[row], s_renderedLines[row], OLED_UI_COLS + 1U) != 0))
         {
-            if (!force)
+            if (!force || inv)
             {
-                Ssd1315_FillRect(0U, (uint8_t)(row * 8U), SSD1315_WIDTH, 8U, false);
+                Ssd1315_FillRect(0U, (uint8_t)(row * 8U), SSD1315_WIDTH, 8U, inv);
             }
 
             if (nextLines[row][0] != '\0')
             {
-                Ssd1315_DrawText(0U, (uint8_t)(row * 8U), nextLines[row], inv);
+                uint8_t x = 0U;
+                if ((row == 0U) && (s_screen == OLED_SCREEN_HOME))
+                {
+                    uint16_t textW = (uint16_t)strlen(nextLines[row]) * 6U;
+                    if (textW < SSD1315_WIDTH)
+                    {
+                        x = (uint8_t)((SSD1315_WIDTH - textW) / 2U);
+                    }
+                }
+                Ssd1315_DrawText(x, (uint8_t)(row * 8U), nextLines[row], inv);
             }
         }
     }
