@@ -66,6 +66,7 @@ static bool s_editFieldActive = false;
 static DS3231_DateTime_t s_editRtc;
 static uint8_t s_rtcField = 0U;
 static bool s_rtcFieldActive = false;
+static uint8_t s_confirmSaveIdx = 0U;
 
 static char s_noticeTitle[OLED_UI_COLS + 1U];
 static char s_noticeMsg[OLED_UI_COLS + 1U];
@@ -589,6 +590,7 @@ static void OledUi_RequestExitToHome(void)
 {
     if (OledUi_HasUnsavedChanges())
     {
+        s_confirmSaveIdx = 0U;
         OledUi_EnterScreen(OLED_SCREEN_CONFIRM_SAVE);
     }
     else
@@ -600,13 +602,15 @@ static void OledUi_RequestExitToHome(void)
 static void OledUi_BuildConfirmSaveScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
                                           uint8_t *outInvMask)
 {
-    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "   SAVE CHANGES?     ");
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "SAVE CHANGES?");
     lines[1][0] = '\0';
     (void)snprintf(lines[2], OLED_UI_COLS + 1U, "Save and apply port");
     (void)snprintf(lines[3], OLED_UI_COLS + 1U, "changes?");
     lines[4][0] = '\0';
-    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "  OK  : Save");
-    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "  BACK: Discard");
+    lines[5][0] = '\0';
+    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "%cSAVE       %cDISCARD",
+                   (s_confirmSaveIdx == 0U) ? '>' : ' ',
+                   (s_confirmSaveIdx == 1U) ? '>' : ' ');
     lines[7][0] = '\0';
     *outInvMask = 0x01U;
 }
@@ -966,15 +970,24 @@ static void OledUi_HandleRtcEditButton(UiButtonId_t btn)
 
 static void OledUi_HandleConfirmSaveButton(UiButtonId_t btn)
 {
-    if (btn == UI_BTN_OK)
+    if (btn == UI_BTN_NEXT)
     {
-        OledUi_ExecuteSaveAndApply();
+        s_confirmSaveIdx = (uint8_t)((s_confirmSaveIdx + 1U) % 2U);
+        s_uiDirty = true;
     }
-    else if (btn == UI_BTN_BACK)
+    else if (btn == UI_BTN_OK)
     {
-        s_editCfg = *AppConfig_Get();
-        OledUi_EnterScreen(OLED_SCREEN_HOME);
+        if (s_confirmSaveIdx == 0U)
+        {
+            OledUi_ExecuteSaveAndApply();
+        }
+        else
+        {
+            s_editCfg = *AppConfig_Get();
+            OledUi_EnterScreen(OLED_SCREEN_HOME);
+        }
     }
+    /* BACK y HOME desactivados aquí para evitar descartes accidentales */
 }
 
 static void OledUi_HandleConfirmResetButton(UiButtonId_t btn)
@@ -1186,7 +1199,10 @@ static void OledUi_RenderIfNeeded(bool force)
             if (nextLines[row][0] != '\0')
             {
                 uint8_t x = 0U;
-                if ((row == 0U) && (s_screen == OLED_SCREEN_HOME))
+                bool centerRow = ((row == 0U) && (s_screen == OLED_SCREEN_HOME)) ||
+                                 ((s_screen == OLED_SCREEN_CONFIRM_SAVE) &&
+                                  ((row == 0U) || (row == 2U) || (row == 3U)));
+                if (centerRow)
                 {
                     uint16_t textW = (uint16_t)strlen(nextLines[row]) * 6U;
                     if (textW < SSD1315_WIDTH)
