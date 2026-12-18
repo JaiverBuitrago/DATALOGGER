@@ -24,7 +24,7 @@
 #define OLED_UI_CLOCK_REFRESH_MS   500U
 #define OLED_UI_NOTICE_DURATION_MS 1500U
 #define OLED_UI_HOME_ITEM_COUNT    2U
-#define OLED_UI_CONFIG_ITEM_COUNT  7U
+#define OLED_UI_CONFIG_ITEM_COUNT  5U
 #define OLED_UI_RS232_COUNT        5U
 #define OLED_UI_RS485_COUNT        3U
 
@@ -35,6 +35,7 @@ typedef enum
     OLED_SCREEN_RS232_LIST,
     OLED_SCREEN_RS485_LIST,
     OLED_SCREEN_PORT_EDIT,
+    OLED_SCREEN_CONFIRM_SAVE,
     OLED_SCREEN_CONFIRM_RESET,
     OLED_SCREEN_NOTICE
 } OledScreen_t;
@@ -357,8 +358,6 @@ static void OledUi_BuildConfigMenuScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS +
         "RS-485",
         "USB",
         "ETH",
-        "[Save & Apply]",
-        "[Discard]",
         "[Reset Defaults]"
     };
 
@@ -375,6 +374,11 @@ static void OledUi_BuildConfigMenuScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS +
         {
             *outInvMask |= (uint8_t)(1U << row);
         }
+    }
+
+    for (uint8_t r = (uint8_t)(OLED_UI_CONFIG_ITEM_COUNT + 1U); r < OLED_UI_ROWS; r++)
+    {
+        lines[r][0] = '\0';
     }
 }
 
@@ -480,6 +484,37 @@ static void OledUi_BuildPortEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1
     }
 }
 
+static bool OledUi_HasUnsavedChanges(void)
+{
+    return (memcmp(&s_editCfg, AppConfig_Get(), sizeof(AppConfig_t)) != 0);
+}
+
+static void OledUi_RequestExitToHome(void)
+{
+    if (OledUi_HasUnsavedChanges())
+    {
+        OledUi_EnterScreen(OLED_SCREEN_CONFIRM_SAVE);
+    }
+    else
+    {
+        OledUi_EnterScreen(OLED_SCREEN_HOME);
+    }
+}
+
+static void OledUi_BuildConfirmSaveScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                          uint8_t *outInvMask)
+{
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "   SAVE CHANGES?     ");
+    lines[1][0] = '\0';
+    (void)snprintf(lines[2], OLED_UI_COLS + 1U, "Guardar y aplicar");
+    (void)snprintf(lines[3], OLED_UI_COLS + 1U, "cambios en puertos?");
+    lines[4][0] = '\0';
+    (void)snprintf(lines[5], OLED_UI_COLS + 1U, "  OK  : Aceptar");
+    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "  BACK: Descartar");
+    lines[7][0] = '\0';
+    *outInvMask = 0x01U;
+}
+
 static void OledUi_BuildConfirmResetScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
                                            uint8_t *outInvMask)
 {
@@ -552,8 +587,7 @@ static void OledUi_HandleConfigMenuButton(UiButtonId_t btn)
             break;
 
         case UI_BTN_BACK:
-            s_editCfg = *AppConfig_Get();
-            OledUi_EnterScreen(OLED_SCREEN_HOME);
+            OledUi_RequestExitToHome();
             break;
 
         case UI_BTN_OK:
@@ -573,14 +607,7 @@ static void OledUi_HandleConfigMenuButton(UiButtonId_t btn)
                 case 3U: /* ETH */
                     OledUi_EnterPortEdit(PORT_ETH, OLED_SCREEN_CONFIG_MENU);
                     break;
-                case 4U: /* Save & Apply */
-                    OledUi_ExecuteSaveAndApply();
-                    break;
-                case 5U: /* Discard */
-                    s_editCfg = *AppConfig_Get();
-                    OledUi_EnterScreen(OLED_SCREEN_HOME);
-                    break;
-                case 6U: /* Reset Defaults */
+                case 4U: /* Reset Defaults */
                     OledUi_EnterScreen(OLED_SCREEN_CONFIRM_RESET);
                     break;
                 default:
@@ -758,6 +785,19 @@ static void OledUi_HandlePortEditButton(UiButtonId_t btn)
     }
 }
 
+static void OledUi_HandleConfirmSaveButton(UiButtonId_t btn)
+{
+    if (btn == UI_BTN_OK)
+    {
+        OledUi_ExecuteSaveAndApply();
+    }
+    else if (btn == UI_BTN_BACK)
+    {
+        s_editCfg = *AppConfig_Get();
+        OledUi_EnterScreen(OLED_SCREEN_HOME);
+    }
+}
+
 static void OledUi_HandleConfirmResetButton(UiButtonId_t btn)
 {
     if (btn == UI_BTN_OK)
@@ -790,10 +830,18 @@ static void OledUi_HandleButton(UiButtonId_t btn)
 {
     if (btn == UI_BTN_HOME)
     {
+        if (s_screen == OLED_SCREEN_CONFIRM_SAVE)
+        {
+            return;
+        }
+        if (s_screen == OLED_SCREEN_NOTICE)
+        {
+            OledUi_EnterScreen(OLED_SCREEN_HOME);
+            return;
+        }
         if (s_screen != OLED_SCREEN_HOME)
         {
-            s_editCfg = *AppConfig_Get();
-            OledUi_EnterScreen(OLED_SCREEN_HOME);
+            OledUi_RequestExitToHome();
         }
         return;
     }
@@ -814,6 +862,9 @@ static void OledUi_HandleButton(UiButtonId_t btn)
             break;
         case OLED_SCREEN_PORT_EDIT:
             OledUi_HandlePortEditButton(btn);
+            break;
+        case OLED_SCREEN_CONFIRM_SAVE:
+            OledUi_HandleConfirmSaveButton(btn);
             break;
         case OLED_SCREEN_CONFIRM_RESET:
             OledUi_HandleConfirmResetButton(btn);
@@ -906,6 +957,9 @@ static void OledUi_RenderIfNeeded(bool force)
             break;
         case OLED_SCREEN_PORT_EDIT:
             OledUi_BuildPortEditScreen(nextLines, &nextInvMask);
+            break;
+        case OLED_SCREEN_CONFIRM_SAVE:
+            OledUi_BuildConfirmSaveScreen(nextLines, &nextInvMask);
             break;
         case OLED_SCREEN_CONFIRM_RESET:
             OledUi_BuildConfirmResetScreen(nextLines, &nextInvMask);
