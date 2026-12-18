@@ -11,9 +11,10 @@ Estado real de implementación y proyección de próximas fases del proyecto **D
 | 5 × RS-232 (UART + GPDMA1) | ✅ | `PORT_1..PORT_5` operativos; validados con Thermo, BAM-1020 y Partisol 2025 |
 | microSD (`SPI1` + `FatFs` + `DataSecurity`) | ✅ | Cola centralizada 160 filas, coalescing por fichero, auto-pause y hot-plug |
 | RTC `DS3231` (`I2C1`) | ✅ | Hora cacheada con resincronización horaria |
-| Consola CLI `USART3` (ST-Link VCP) | ✅ | 115200 8N1 para telemetría, diagnóstico HIL y comandos de configuración (`ConsoleCli`) |
-| Configuración Dinámica + NVM | ✅ | `AppCore` + `DriverCatalog` + `AppConfig` + `ConfigNvm` (Flash Bank 2 A/B con CRC-32) |
-| UI Local OLED `SSD1315` + 4 Botones | ✅ | `I2C1` compartido con `DS3231`, `PF13/PF14/PF15/PE9`, menús `RS-232`/`RS-485`/`USB`/`ETH`/`RTC` y modal `SAVE/DISCARD` |
+| Consola CLI `USART3` (ST-Link VCP) | ✅ | 115200 8N1 para telemetría, diagnóstico HIL, configuración (`ConsoleCli`) y comando `alarms` |
+| Configuración Dinámica + NVM | ✅ | `AppCore` (`HIL_AUTO_START=0`) + `DriverCatalog` + `AppConfig` (todos los puertos OFF por defecto) + `ConfigNvm` (Flash Bank 2 A/B con CRC-32) |
+| Gestión de Alarmas (`AlarmManager`) | ✅ | Alarmas generales (`SD`/`Queue`/`RTC`), timeouts por puerto con auto-recuperación y decodificación interna (Thermo `flags`, API `W`, BAM-1020 `status`, Partisol `STATUS`) |
+| UI Local OLED `SSD1315` + 4 Botones | ✅ | `I2C1` compartido con `DS3231`, `PF13/PF14/PF15/PE9`, Home (`Alarms: OK/[!]`), menú jerárquico `ALARMS`, `Config Ports` (`RS-232`/`RS-485`/`USB`/`ETH`/`RTC`) y modal `SAVE/DISCARD` |
 | `PORT_485` (`LPUART1` + `PF12` + `GPDMA1_Ch7`) | 🟡 Base lista | Control `DE`/`/RE`, `RX_ONLY` y multi-drop (`Thermo`/`API`); pendiente prueba física con USB-RS485 (`US-05`) |
 | `PORT_USB` (`USB_DRD_FS` Host CDC-ACM) | 🟡 Base lista | `USBX UX_STANDALONE` + `UsbTransport` + `PortTransportOps_t`; pendiente sensor USB + hub 5V OTG |
 | `PORT_ETH` (`HAL_ETH` + `LAN8742` + `EthTransport`) | 🟡 Base lista | IPv4/ARP/ICMP/UDP/TCP estático + `ZProbe/EthSensorSim.py`; pendiente prueba en red física |

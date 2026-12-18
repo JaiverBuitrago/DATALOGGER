@@ -27,18 +27,7 @@ void AppConfig_LoadDefaults(void)
         s_appConfig.ports[i].transportMode   = PORT_MODE_RS232;
     }
 
-    /* Puertos RS-232 activos por defecto (equivalente a portConfiguration[] inicial) */
-    s_appConfig.ports[PORT_2].active   = true;
-    s_appConfig.ports[PORT_2].driverId = DRIVER_ID_API_400A;
-
-    s_appConfig.ports[PORT_3].active   = true;
-    s_appConfig.ports[PORT_3].driverId = DRIVER_ID_THERMO_42C;
-
-    s_appConfig.ports[PORT_4].active   = true;
-    s_appConfig.ports[PORT_4].driverId = DRIVER_ID_PARTISOL_2025;
-
-    s_appConfig.ports[PORT_5].active   = true;
-    s_appConfig.ports[PORT_5].driverId = DRIVER_ID_BAM1020;
+    /* Todos los puertos RS-232, RS-485, USB y ETH inician apagados por defecto */
 
     /* Puertos RS-485 (inactivos por defecto) */
     s_appConfig.ports[PORT_485].transportMode   = PORT_MODE_RS485_GPIO_DE;

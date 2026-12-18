@@ -29,13 +29,16 @@
 #define OLED_UI_RS232_COUNT        5U
 #define OLED_UI_RS485_COUNT        3U
 #define OLED_UI_RTC_FIELD_COUNT    6U
-#define OLED_UI_ALARM_MAX_ITEMS    16U
+#define OLED_UI_ALARM_MENU_COUNT   6U
 #define OLED_UI_ALARM_PAGE_ROWS    6U
+#define OLED_UI_ALARM_DETAIL_MAX   12U
 
 typedef enum
 {
     OLED_SCREEN_HOME = 0,
     OLED_SCREEN_ALARMS,
+    OLED_SCREEN_ALARM_PORTS,
+    OLED_SCREEN_ALARM_DETAIL,
     OLED_SCREEN_CONFIG_MENU,
     OLED_SCREEN_RS232_LIST,
     OLED_SCREEN_RS485_LIST,
@@ -45,6 +48,16 @@ typedef enum
     OLED_SCREEN_CONFIRM_RESET,
     OLED_SCREEN_NOTICE
 } OledScreen_t;
+
+typedef enum
+{
+    ALARM_GRP_SD = 0,
+    ALARM_GRP_RTC,
+    ALARM_GRP_RS232,
+    ALARM_GRP_RS485,
+    ALARM_GRP_USB,
+    ALARM_GRP_ETH
+} AlarmGroupKind_t;
 
 /* =========================================================
  * Estado interno estático (cero asignación dinámica)
@@ -80,17 +93,17 @@ static char s_renderedLines[OLED_UI_ROWS][OLED_UI_COLS + 1U];
 static uint8_t s_renderedInvMask = 0U;
 
 static bool s_lastAcq = false;
-static bool s_lastSd = false;
-static bool s_lastAlarm = false;
-static bool s_lastQueueEmpty = true;
 static uint8_t s_lastActivePorts = 0U;
 static bool s_lastRtcValid = false;
 static uint8_t s_lastAlarmCount = 0U;
 static uint32_t s_lastAlarmSig = 0U;
 
-static AlarmListItem_t s_alarmItems[OLED_UI_ALARM_MAX_ITEMS];
-static uint8_t s_alarmCount = 0U;
-static uint8_t s_alarmScroll = 0U;
+static uint8_t s_alarmMenuIdx = 0U;
+static AlarmGroupKind_t s_alarmGroupKind = ALARM_GRP_SD;
+static uint8_t s_alarmPortCursor = 0U;
+static PortIndex_t s_alarmDetailPort = PORT_1;
+static uint8_t s_alarmDetailCount = 0U;
+static uint8_t s_alarmDetailScroll = 0U;
 
 /* =========================================================
  * Tablas de puertos por categoría
@@ -315,13 +328,8 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
                                    uint8_t *outInvMask)
 {
     char rtcIso[24];
-    char sdBuf[8];
-    char qBuf[6];
 
     const bool acq = AppCore_IsAcquisitionActive();
-    const bool sdOk = AppCore_IsSdReady();
-    const bool alarm = DataSecurity_HasStorageAlarm();
-    const bool qEmpty = DataSecurity_IsQueueEmpty();
     const bool rtcValid = RTC_Service_IsTimeValid();
     const uint8_t activePorts = PortManager_GetActivePortCount();
     const uint8_t alarmCount = AlarmManager_GetActiveCount();
@@ -335,21 +343,6 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
     memcpy(timeStr, &rtcIso[11], 5U);
     timeStr[5] = '\0';
 
-    if (!sdOk)
-    {
-        OledUi_CopyTruncated(sdBuf, sizeof(sdBuf), "NO");
-    }
-    else if (alarm)
-    {
-        OledUi_CopyTruncated(sdBuf, sizeof(sdBuf), "ALARM");
-    }
-    else
-    {
-        OledUi_CopyTruncated(sdBuf, sizeof(sdBuf), "OK");
-    }
-
-    OledUi_CopyTruncated(qBuf, sizeof(qBuf), qEmpty ? "EMPTY" : "PEND");
-
     (void)snprintf(lines[0], OLED_UI_COLS + 1U, "DATALOGGER");
     (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%-10s    %c %-5s",
                    dateStr, rtcValid ? ' ' : '*', timeStr);
@@ -361,20 +354,126 @@ static void OledUi_BuildHomeScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
                    (s_homeMenuIdx == 1U) ? '>' : ' ');
     if (alarmCount == 0U)
     {
-        (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%c Alarms: ALM:OK",
+        (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%c Alarms: OK",
                        (s_homeMenuIdx == 2U) ? '>' : ' ');
     }
     else
     {
-        (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%c Alarms: [!] ALM:%u",
+        (void)snprintf(lines[5], OLED_UI_COLS + 1U, "%c Alarms: [!] %u",
                        (s_homeMenuIdx == 2U) ? '>' : ' ',
                        (unsigned int)alarmCount);
     }
-    (void)snprintf(lines[6], OLED_UI_COLS + 1U, "SD: %-5s  Q: %s", sdBuf, qBuf);
+    lines[6][0] = '\0';
     (void)snprintf(lines[7], OLED_UI_COLS + 1U, "ACTIVE PORTS:  %2u/%2u",
                    (unsigned int)activePorts, (unsigned int)TOTAL_PORTS);
 
     *outInvMask = 0x01U;
+}
+
+static void OledUi_FormatCenteredTitle(char *dst, size_t dstSize, const char *title)
+{
+    if ((dst == NULL) || (dstSize < (OLED_UI_COLS + 1U)))
+    {
+        return;
+    }
+
+    memset(dst, ' ', OLED_UI_COLS);
+    dst[OLED_UI_COLS] = '\0';
+
+    if (title == NULL)
+    {
+        return;
+    }
+
+    size_t len = strlen(title);
+    if (len > OLED_UI_COLS)
+    {
+        len = OLED_UI_COLS;
+    }
+
+    const size_t pad = (OLED_UI_COLS - len) / 2U;
+    memcpy(&dst[pad], title, len);
+}
+
+static void OledUi_FormatCountBadge(uint8_t count, char outBadge[3])
+{
+    if (count == 0U)
+    {
+        outBadge[0] = 'O';
+        outBadge[1] = 'K';
+        outBadge[2] = '\0';
+    }
+    else
+    {
+        const uint8_t capped = (count > 99U) ? 99U : count;
+        (void)snprintf(outBadge, 3U, "%02u", (unsigned int)capped);
+    }
+}
+
+static uint8_t OledUi_CountPortAlarms(PortIndex_t port)
+{
+    const PortAlarmState_t *st = AlarmManager_GetPortState((uint8_t)port);
+    if (st == NULL)
+    {
+        return 0U;
+    }
+
+    uint8_t count = 0U;
+    if (st->commTimeout)
+    {
+        count++;
+    }
+    if (st->sensorMask != 0U)
+    {
+        count++;
+    }
+    return count;
+}
+
+static uint8_t OledUi_CountAlarmGroup(AlarmGroupKind_t grp)
+{
+    const uint32_t gen = AlarmManager_GetGeneralMask();
+    uint8_t count = 0U;
+
+    switch (grp)
+    {
+        case ALARM_GRP_SD:
+            if ((gen & (uint32_t)ALM_GEN_SD_MISSING) != 0U) { count++; }
+            if ((gen & (uint32_t)ALM_GEN_SD_WRITE_ERR) != 0U) { count++; }
+            if ((gen & (uint32_t)ALM_GEN_QUEUE_FULL) != 0U) { count++; }
+            break;
+
+        case ALARM_GRP_RTC:
+            if ((gen & (uint32_t)ALM_GEN_RTC_INVALID) != 0U) { count++; }
+            break;
+
+        case ALARM_GRP_RS232:
+            for (uint8_t i = 0U; i < OLED_UI_RS232_COUNT; i++)
+            {
+                count = (uint8_t)(count + OledUi_CountPortAlarms(s_rs232Ports[i]));
+            }
+            break;
+
+        case ALARM_GRP_RS485:
+            for (uint8_t i = 0U; i < OLED_UI_RS485_COUNT; i++)
+            {
+                count = (uint8_t)(count + OledUi_CountPortAlarms(s_rs485Ports[i]));
+            }
+            break;
+
+        case ALARM_GRP_USB:
+            count = OledUi_CountPortAlarms(PORT_USB);
+            break;
+
+        case ALARM_GRP_ETH:
+            count = OledUi_CountPortAlarms(PORT_ETH);
+            break;
+
+        default:
+            break;
+    }
+
+    return count;
 }
 
 static uint32_t OledUi_ComputeAlarmSignature(void)
@@ -398,58 +497,217 @@ static uint32_t OledUi_ComputeAlarmSignature(void)
 static void OledUi_BuildAlarmsScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
                                      uint8_t *outInvMask)
 {
-    s_alarmCount = AlarmManager_BuildList(s_alarmItems, OLED_UI_ALARM_MAX_ITEMS);
+    static const char * const kGroupLabels[OLED_UI_ALARM_MENU_COUNT] =
+    {
+        "SD:",
+        "RTC:",
+        "RS-232:",
+        "RS-485:",
+        "USB:",
+        "ETH:"
+    };
 
-    if (s_alarmCount <= OLED_UI_ALARM_PAGE_ROWS)
-    {
-        s_alarmScroll = 0U;
-    }
-    else if (s_alarmScroll > (uint8_t)(s_alarmCount - OLED_UI_ALARM_PAGE_ROWS))
-    {
-        s_alarmScroll = (uint8_t)(s_alarmCount - OLED_UI_ALARM_PAGE_ROWS);
-    }
+    OledUi_FormatCenteredTitle(lines[0], OLED_UI_COLS + 1U, "ALARMS");
+    *outInvMask = 0x01U;
 
-    if (s_alarmCount == 0U)
+    for (uint8_t i = 0U; i < OLED_UI_ALARM_MENU_COUNT; i++)
     {
-        (void)snprintf(lines[0], OLED_UI_COLS + 1U, "    ALARMS (00)      ");
-        for (uint8_t r = 1U; r <= OLED_UI_ALARM_PAGE_ROWS; r++)
+        const uint8_t row = (uint8_t)(i + 1U);
+        const bool selected = (i == s_alarmMenuIdx);
+        char badge[3];
+        OledUi_FormatCountBadge(OledUi_CountAlarmGroup((AlarmGroupKind_t)i), badge);
+
+        (void)snprintf(lines[row], OLED_UI_COLS + 1U, "%c%-17s %2s",
+                       selected ? '>' : ' ', kGroupLabels[i], badge);
+        if (selected)
         {
-            lines[r][0] = '\0';
+            *outInvMask |= (uint8_t)(1U << row);
         }
+    }
+
+    lines[7][0] = '\0';
+}
+
+static void OledUi_BuildAlarmPortsScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                         uint8_t *outInvMask)
+{
+    const PortIndex_t *ports = (s_alarmGroupKind == ALARM_GRP_RS485)
+        ? s_rs485Ports
+        : s_rs232Ports;
+    const uint8_t portCount = (s_alarmGroupKind == ALARM_GRP_RS485)
+        ? OLED_UI_RS485_COUNT
+        : OLED_UI_RS232_COUNT;
+    const char *title = (s_alarmGroupKind == ALARM_GRP_RS485)
+        ? "RS-485"
+        : "RS-232";
+
+    if (s_alarmPortCursor >= portCount)
+    {
+        s_alarmPortCursor = 0U;
+    }
+
+    OledUi_FormatCenteredTitle(lines[0], OLED_UI_COLS + 1U, title);
+    *outInvMask = 0x01U;
+
+    for (uint8_t i = 0U; i < portCount; i++)
+    {
+        const uint8_t row = (uint8_t)(i + 1U);
+        const bool selected = (i == s_alarmPortCursor);
+        char portLabel[10];
+        char badge[3];
+
+        OledUi_PortShortLabel(ports[i], portLabel, sizeof(portLabel));
+        OledUi_FormatCountBadge(OledUi_CountPortAlarms(ports[i]), badge);
+
+        (void)snprintf(lines[row], OLED_UI_COLS + 1U, "%c%-17s %2s",
+                       selected ? '>' : ' ', portLabel, badge);
+        if (selected)
+        {
+            *outInvMask |= (uint8_t)(1U << row);
+        }
+    }
+
+    for (uint8_t r = (uint8_t)(portCount + 1U); r < OLED_UI_ROWS; r++)
+    {
+        lines[r][0] = '\0';
+    }
+}
+
+static void OledUi_AppendDetailLine(char items[OLED_UI_ALARM_DETAIL_MAX][OLED_UI_COLS + 1U],
+                                    uint8_t *count,
+                                    const char *text)
+{
+    if ((*count >= OLED_UI_ALARM_DETAIL_MAX) || (text == NULL) || (text[0] == '\0'))
+    {
+        return;
+    }
+
+    OledUi_CopyTruncated(items[*count], OLED_UI_COLS + 1U, text);
+    (*count)++;
+}
+
+static void OledUi_BuildAlarmDetailScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                          uint8_t *outInvMask)
+{
+    char detailItems[OLED_UI_ALARM_DETAIL_MAX][OLED_UI_COLS + 1U];
+    uint8_t count = 0U;
+    const char *title = "ALARMS";
+
+    if (s_alarmGroupKind == ALARM_GRP_SD)
+    {
+        const uint32_t gen = AlarmManager_GetGeneralMask();
+        title = "SD ALARMS";
+        if ((gen & (uint32_t)ALM_GEN_SD_MISSING) != 0U)
+        {
+            OledUi_AppendDetailLine(detailItems, &count, "SD MISSING");
+        }
+        if ((gen & (uint32_t)ALM_GEN_SD_WRITE_ERR) != 0U)
+        {
+            OledUi_AppendDetailLine(detailItems, &count, "SD WRITE ERROR");
+        }
+        if ((gen & (uint32_t)ALM_GEN_QUEUE_FULL) != 0U)
+        {
+            OledUi_AppendDetailLine(detailItems, &count, "CSV QUEUE FULL");
+        }
+    }
+    else if (s_alarmGroupKind == ALARM_GRP_RTC)
+    {
+        const uint32_t gen = AlarmManager_GetGeneralMask();
+        title = "RTC ALARMS";
+        if ((gen & (uint32_t)ALM_GEN_RTC_INVALID) != 0U)
+        {
+            OledUi_AppendDetailLine(detailItems, &count, "RTC INVALID TIME");
+        }
+    }
+    else
+    {
+        const AppConfig_t *cfg = AppConfig_Get();
+        const AppPortConfig_t *pc = &cfg->ports[s_alarmDetailPort];
+        const PortAlarmState_t *st = AlarmManager_GetPortState((uint8_t)s_alarmDetailPort);
+
+        if (!pc->active)
+        {
+            title = "PORT OFF";
+        }
+        else if (pc->driverId != DRIVER_ID_NONE)
+        {
+            const char *sn = DriverCatalog_GetShortName(pc->driverId);
+            title = (sn != NULL) ? sn : "SENSOR";
+        }
+        else
+        {
+            title = "NO SENSOR";
+        }
+
+        if (st != NULL)
+        {
+            if (st->commTimeout)
+            {
+                OledUi_AppendDetailLine(detailItems, &count, "COMM TIMEOUT");
+            }
+            if (st->sensorMask != 0U)
+            {
+                if (st->summary[0] != '\0')
+                {
+                    char tmp[OLED_UI_COLS + 1U];
+                    (void)snprintf(tmp, sizeof(tmp), "SENS: %.15s", st->summary);
+                    OledUi_AppendDetailLine(detailItems, &count, tmp);
+                }
+                else
+                {
+                    OledUi_AppendDetailLine(detailItems, &count, "SENSOR FAULT");
+                }
+
+                char codeBuf[OLED_UI_COLS + 1U];
+                (void)snprintf(codeBuf, sizeof(codeBuf), "CODE: 0x%08lX",
+                               (unsigned long)st->rawCode);
+                OledUi_AppendDetailLine(detailItems, &count, codeBuf);
+            }
+        }
+    }
+
+    s_alarmDetailCount = count;
+    if (count <= OLED_UI_ALARM_PAGE_ROWS)
+    {
+        s_alarmDetailScroll = 0U;
+    }
+    else if (s_alarmDetailScroll > (uint8_t)(count - OLED_UI_ALARM_PAGE_ROWS))
+    {
+        s_alarmDetailScroll = (uint8_t)(count - OLED_UI_ALARM_PAGE_ROWS);
+    }
+
+    OledUi_FormatCenteredTitle(lines[0], OLED_UI_COLS + 1U, title);
+    *outInvMask = 0x01U;
+
+    for (uint8_t r = 1U; r < OLED_UI_ROWS; r++)
+    {
+        lines[r][0] = '\0';
+    }
+
+    if (count == 0U)
+    {
         (void)snprintf(lines[3], OLED_UI_COLS + 1U, "  NO ACTIVE ALARMS   ");
     }
     else
     {
-        (void)snprintf(lines[0], OLED_UI_COLS + 1U, "  ALARMS (%02u) %2u/%-2u ",
-                       (unsigned int)(s_alarmCount % 100U),
-                       (unsigned int)((s_alarmScroll + 1U) % 100U),
-                       (unsigned int)(s_alarmCount % 100U));
-
         for (uint8_t r = 0U; r < OLED_UI_ALARM_PAGE_ROWS; r++)
         {
-            const uint8_t idx = (uint8_t)(s_alarmScroll + r);
-            if (idx < s_alarmCount)
+            const uint8_t idx = (uint8_t)(s_alarmDetailScroll + r);
+            if (idx < count)
             {
-                OledUi_CopyTruncated(lines[r + 1U], OLED_UI_COLS + 1U,
-                                     s_alarmItems[idx].label);
-            }
-            else
-            {
-                lines[r + 1U][0] = '\0';
+                OledUi_CopyTruncated(lines[r + 1U], OLED_UI_COLS + 1U, detailItems[idx]);
             }
         }
     }
 
-    if (s_alarmCount > OLED_UI_ALARM_PAGE_ROWS)
+    if (count > OLED_UI_ALARM_PAGE_ROWS)
     {
         (void)snprintf(lines[7], OLED_UI_COLS + 1U, "NEXT:Scroll BACK:Exit");
     }
     else
     {
-        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "BACK/HOME: Exit      ");
+        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "BACK:Back  HOME:Home ");
     }
-
-    *outInvMask = 0x01U;
 }
 
 static void OledUi_BuildConfigMenuScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
@@ -766,7 +1024,7 @@ static void OledUi_HandleHomeButton(UiButtonId_t btn)
             }
             else
             {
-                s_alarmScroll = 0U;
+                s_alarmMenuIdx = 0U;
                 OledUi_EnterScreen(OLED_SCREEN_ALARMS);
             }
             break;
@@ -783,21 +1041,107 @@ static void OledUi_HandleAlarmsButton(UiButtonId_t btn)
     switch (btn)
     {
         case UI_BTN_NEXT:
-            if (s_alarmCount > OLED_UI_ALARM_PAGE_ROWS)
+            s_alarmMenuIdx = (uint8_t)((s_alarmMenuIdx + 1U) % OLED_UI_ALARM_MENU_COUNT);
+            s_uiDirty = true;
+            break;
+
+        case UI_BTN_OK:
+            s_alarmGroupKind = (AlarmGroupKind_t)s_alarmMenuIdx;
+            s_alarmDetailScroll = 0U;
+            if ((s_alarmGroupKind == ALARM_GRP_RS232) || (s_alarmGroupKind == ALARM_GRP_RS485))
             {
-                if ((uint8_t)(s_alarmScroll + OLED_UI_ALARM_PAGE_ROWS) >= s_alarmCount)
+                s_alarmPortCursor = 0U;
+                OledUi_EnterScreen(OLED_SCREEN_ALARM_PORTS);
+            }
+            else
+            {
+                if (s_alarmGroupKind == ALARM_GRP_USB)
                 {
-                    s_alarmScroll = 0U;
+                    s_alarmDetailPort = PORT_USB;
+                }
+                else if (s_alarmGroupKind == ALARM_GRP_ETH)
+                {
+                    s_alarmDetailPort = PORT_ETH;
+                }
+                OledUi_EnterScreen(OLED_SCREEN_ALARM_DETAIL);
+            }
+            break;
+
+        case UI_BTN_BACK:
+        case UI_BTN_HOME:
+            OledUi_EnterScreen(OLED_SCREEN_HOME);
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void OledUi_HandleAlarmPortsButton(UiButtonId_t btn)
+{
+    const uint8_t portCount = (s_alarmGroupKind == ALARM_GRP_RS485)
+        ? OLED_UI_RS485_COUNT
+        : OLED_UI_RS232_COUNT;
+    const PortIndex_t *ports = (s_alarmGroupKind == ALARM_GRP_RS485)
+        ? s_rs485Ports
+        : s_rs232Ports;
+
+    switch (btn)
+    {
+        case UI_BTN_NEXT:
+            s_alarmPortCursor = (uint8_t)((s_alarmPortCursor + 1U) % portCount);
+            s_uiDirty = true;
+            break;
+
+        case UI_BTN_OK:
+            s_alarmDetailPort = ports[s_alarmPortCursor];
+            s_alarmDetailScroll = 0U;
+            OledUi_EnterScreen(OLED_SCREEN_ALARM_DETAIL);
+            break;
+
+        case UI_BTN_BACK:
+            OledUi_EnterScreen(OLED_SCREEN_ALARMS);
+            break;
+
+        case UI_BTN_HOME:
+            OledUi_EnterScreen(OLED_SCREEN_HOME);
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void OledUi_HandleAlarmDetailButton(UiButtonId_t btn)
+{
+    switch (btn)
+    {
+        case UI_BTN_NEXT:
+            if (s_alarmDetailCount > OLED_UI_ALARM_PAGE_ROWS)
+            {
+                if ((uint8_t)(s_alarmDetailScroll + OLED_UI_ALARM_PAGE_ROWS) >= s_alarmDetailCount)
+                {
+                    s_alarmDetailScroll = 0U;
                 }
                 else
                 {
-                    s_alarmScroll++;
+                    s_alarmDetailScroll++;
                 }
                 s_uiDirty = true;
             }
             break;
 
         case UI_BTN_BACK:
+            if ((s_alarmGroupKind == ALARM_GRP_RS232) || (s_alarmGroupKind == ALARM_GRP_RS485))
+            {
+                OledUi_EnterScreen(OLED_SCREEN_ALARM_PORTS);
+            }
+            else
+            {
+                OledUi_EnterScreen(OLED_SCREEN_ALARMS);
+            }
+            break;
+
         case UI_BTN_HOME:
             OledUi_EnterScreen(OLED_SCREEN_HOME);
             break;
@@ -1157,7 +1501,10 @@ static void OledUi_HandleButton(UiButtonId_t btn)
         {
             return;
         }
-        if (s_screen == OLED_SCREEN_NOTICE)
+        if ((s_screen == OLED_SCREEN_NOTICE) ||
+            (s_screen == OLED_SCREEN_ALARMS) ||
+            (s_screen == OLED_SCREEN_ALARM_PORTS) ||
+            (s_screen == OLED_SCREEN_ALARM_DETAIL))
         {
             OledUi_EnterScreen(OLED_SCREEN_HOME);
             return;
@@ -1176,6 +1523,12 @@ static void OledUi_HandleButton(UiButtonId_t btn)
             break;
         case OLED_SCREEN_ALARMS:
             OledUi_HandleAlarmsButton(btn);
+            break;
+        case OLED_SCREEN_ALARM_PORTS:
+            OledUi_HandleAlarmPortsButton(btn);
+            break;
+        case OLED_SCREEN_ALARM_DETAIL:
+            OledUi_HandleAlarmDetailButton(btn);
             break;
         case OLED_SCREEN_CONFIG_MENU:
             OledUi_HandleConfigMenuButton(btn);
@@ -1222,9 +1575,6 @@ static void OledUi_RenderIfNeeded(bool force)
     if (s_screen == OLED_SCREEN_HOME)
     {
         const bool acq = AppCore_IsAcquisitionActive();
-        const bool sdOk = AppCore_IsSdReady();
-        const bool alarm = DataSecurity_HasStorageAlarm();
-        const bool qEmpty = DataSecurity_IsQueueEmpty();
         const uint8_t activePorts = PortManager_GetActivePortCount();
         const bool rtcValid = RTC_Service_IsTimeValid();
         const uint8_t alarmCount = AlarmManager_GetActiveCount();
@@ -1232,9 +1582,6 @@ static void OledUi_RenderIfNeeded(bool force)
 
         const bool stateChanged =
             (acq != s_lastAcq) ||
-            (sdOk != s_lastSd) ||
-            (alarm != s_lastAlarm) ||
-            (qEmpty != s_lastQueueEmpty) ||
             (activePorts != s_lastActivePorts) ||
             (rtcValid != s_lastRtcValid) ||
             (alarmCount != s_lastAlarmCount) ||
@@ -1254,16 +1601,15 @@ static void OledUi_RenderIfNeeded(bool force)
         }
 
         s_lastAcq = acq;
-        s_lastSd = sdOk;
-        s_lastAlarm = alarm;
-        s_lastQueueEmpty = qEmpty;
         s_lastActivePorts = activePorts;
         s_lastRtcValid = rtcValid;
         s_lastAlarmCount = alarmCount;
         s_lastAlarmSig = alarmSig;
         s_lastClockTick = now;
     }
-    else if (s_screen == OLED_SCREEN_ALARMS)
+    else if ((s_screen == OLED_SCREEN_ALARMS) ||
+             (s_screen == OLED_SCREEN_ALARM_PORTS) ||
+             (s_screen == OLED_SCREEN_ALARM_DETAIL))
     {
         const uint8_t alarmCount = AlarmManager_GetActiveCount();
         const uint32_t alarmSig = OledUi_ComputeAlarmSignature();
@@ -1297,6 +1643,12 @@ static void OledUi_RenderIfNeeded(bool force)
             break;
         case OLED_SCREEN_ALARMS:
             OledUi_BuildAlarmsScreen(nextLines, &nextInvMask);
+            break;
+        case OLED_SCREEN_ALARM_PORTS:
+            OledUi_BuildAlarmPortsScreen(nextLines, &nextInvMask);
+            break;
+        case OLED_SCREEN_ALARM_DETAIL:
+            OledUi_BuildAlarmDetailScreen(nextLines, &nextInvMask);
             break;
         case OLED_SCREEN_CONFIG_MENU:
             OledUi_BuildConfigMenuScreen(nextLines, &nextInvMask);
@@ -1402,8 +1754,12 @@ void OledUi_Init(void)
     s_lastClockTick = HAL_GetTick();
     s_lastAlarmCount = 0U;
     s_lastAlarmSig = 0U;
-    s_alarmCount = 0U;
-    s_alarmScroll = 0U;
+    s_alarmMenuIdx = 0U;
+    s_alarmGroupKind = ALARM_GRP_SD;
+    s_alarmPortCursor = 0U;
+    s_alarmDetailPort = PORT_1;
+    s_alarmDetailCount = 0U;
+    s_alarmDetailScroll = 0U;
     s_editCfg = *AppConfig_Get();
     memset(s_renderedLines, 0, sizeof(s_renderedLines));
     s_renderedInvMask = 0U;

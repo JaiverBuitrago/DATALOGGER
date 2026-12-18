@@ -56,8 +56,9 @@ flowchart TB
 | Componente | Sabe | No sabe |
 | :--- | :--- | :--- |
 | `main.c` | Inicialización CubeMX/HAL y delegación a `AppCore` | Lógica de aplicación o protocolos |
-| `AppCore` / `AppConfig` / `ConfigNvm` | Estado `RUN`/`PAUSE`, NVM Bank 2 y reconfiguración | Protocolos de sensor |
-| `OledUi` / `ConsoleCli` | Interfaz local (`SSD1315` + 4 botones) y CLI `COM3` | Detalles de UART/DMA |
+| `AppCore` / `AppConfig` / `ConfigNvm` | Estado `RUN`/`PAUSE` (`HIL_AUTO_START = 0`), NVM Bank 2 y reconfiguración | Protocolos de sensor |
+| `AlarmManager` | Alarmas generales (`SD`/`Queue`/`RTC`) y por puerto (`COMM`/`SENS`) | Transporte UART/DMA o renderizado UI |
+| `OledUi` / `ConsoleCli` | Interfaz local (`SSD1315` + 4 botones, menú jerárquico `ALARMS`) y CLI `COM3` (`alarms`) | Detalles de UART/DMA |
 | `PortManager` | Cómo transportar bytes y planificar comandos | Qué significan los datos |
 | Driver de sensor | Qué enviar, cómo parsear y validar | Detalles de UART/DMA |
 | `Storage` | Cómo montar y escribir en FAT | Origen o formato de los datos |
@@ -246,15 +247,15 @@ Todo es estático; no se usa `malloc`/`calloc`.
 
 ---
 
-## 6. Configuración Actual de Puertos (`Core/Src/main.c`)
+## 6. Configuración por Defecto de Puertos (`Core/Src/AppConfig.c`)
 
-| Puerto lógico | Estado | Driver | Periférico / Pines |
+| Puerto lógico | Estado default | Driver default | Periférico / Pines |
 | :--- | :---: | :--- | :--- |
-| `PORT_1` | `false` *(referencia)* | `NULL` | `UART4` (`PC10`/`PC11`) |
-| `PORT_2` | `true` | `API400A_Driver` | `UART5` (`PC12`/`PD2`) |
-| `PORT_3` | `true` | `Thermo42C_Driver` | `USART6` (`PG14`/`PG9`) |
-| `PORT_4` | `true` | `Partisol2025_Driver` | `UART7` (`PF7`/`PF6`) |
-| `PORT_5` | `true` | `BAM1020_Driver` | `UART9` (`PG1`/`PG0`) |
+| `PORT_1` | `false` | `DRIVER_ID_NONE` | `UART4` (`PC10`/`PC11`) |
+| `PORT_2` | `false` | `DRIVER_ID_NONE` | `UART5` (`PC12`/`PD2`) |
+| `PORT_3` | `false` | `DRIVER_ID_NONE` | `USART6` (`PG14`/`PG9`) |
+| `PORT_4` | `false` | `DRIVER_ID_NONE` | `UART7` (`PF7`/`PF6`) |
+| `PORT_5` | `false` | `DRIVER_ID_NONE` | `UART9` (`PG1`/`PG0`) |
 | `PORT_485` | `false` *(base RS-485)* | `NULL` | `LPUART1` (`PB6`/`PB7` + `PF12` `RS485_DE`, `GPDMA1_Ch7`) |
 | `PORT_USB` | `false` *(base USB Host CDC)* | `NULL` | `USB_DRD_FS` (`PA11`/`PA12`, `HSI48` + `CRS`, `UX_STANDALONE`, `PortTransportOps_t`) — CSV `P9_<MODELO>.csv` |
 | `PORT_ETH` | `false` *(base ETH TCP/UDP)* | `NULL` | `HAL_ETH` RMII + `lan8742` + `EthTransport` (`PORT_MODE_ETH_TCP`/`PORT_MODE_ETH_UDP`, `PortManager_ConfigureEthEndpoint`) — CSV `P10_<MODELO>.csv` |

@@ -75,11 +75,11 @@ flowchart LR
 
 | Puerto lógico | Transporte / Periférico | Pines / DMA | Estado en `main.c` |
 | :--- | :--- | :--- | :--- |
-| `PORT_1` | RS-232 (`UART4`) | `PC10`/`PC11` · `GPDMA1_Ch0` | `false` *(referencia de sintaxis)* |
-| `PORT_2` | RS-232 (`UART5`) | `PC12`/`PD2` · `GPDMA1_Ch1` | `true` → `API400A_Driver` |
-| `PORT_3` | RS-232 (`USART6`) | `PG14`/`PG9` · `GPDMA1_Ch2` | `true` → `Thermo42C_Driver` |
-| `PORT_4` | RS-232 (`UART7`) | `PF7`/`PF6` · `GPDMA1_Ch3` | `true` → `Partisol2025_Driver` |
-| `PORT_5` | RS-232 (`UART9`) | `PG1`/`PG0` · `GPDMA1_Ch6` | `true` → `BAM1020_Driver` |
+| `PORT_1` | RS-232 (`UART4`) | `PC10`/`PC11` · `GPDMA1_Ch0` | `false` *(configurable vía OLED/CLI + NVM)* |
+| `PORT_2` | RS-232 (`UART5`) | `PC12`/`PD2` · `GPDMA1_Ch1` | `false` *(configurable vía OLED/CLI + NVM)* |
+| `PORT_3` | RS-232 (`USART6`) | `PG14`/`PG9` · `GPDMA1_Ch2` | `false` *(configurable vía OLED/CLI + NVM)* |
+| `PORT_4` | RS-232 (`UART7`) | `PF7`/`PF6` · `GPDMA1_Ch3` | `false` *(configurable vía OLED/CLI + NVM)* |
+| `PORT_5` | RS-232 (`UART9`) | `PG1`/`PG0` · `GPDMA1_Ch6` | `false` *(configurable vía OLED/CLI + NVM)* |
 | `PORT_485` *(+ `_2`, `_3`)* | RS-485 (`LPUART1`) | `PB6`/`PB7` + `PF12` (`DE`) · `GPDMA1_Ch7` | `false` *(base lista)* |
 | `PORT_USB` | USB Host CDC-ACM (`USB_DRD_FS`) | `PA11`/`PA12` (`UX_STANDALONE`) | `false` *(base lista)* |
 | `PORT_ETH` | Ethernet TCP/UDP (`HAL_ETH`) | RMII + PHY `LAN8742` | `false` *(base lista)* |
@@ -106,11 +106,12 @@ Documentación técnica detallada: **[Arquitectura](docs/architecture.md)** · *
 - **USB Host CDC-ACM (`PORT_USB`):** pila `USBX UX_STANDALONE` con pool estático de 16 KB, ring buffers protegidos por `PRIMASK` y `SET_LINE_CODING` no bloqueante en EP0.
 - **Ethernet (`PORT_ETH`):** `HAL_ETH` + `LAN8742` + mini-motor bare-metal `EthTransport` (IPv4, ARP, ICMP Echo/ping, UDP y TCP cliente) con recuperación automática ante `HAL_ETH_STATE_ERROR`.
 
-### D. Configuración Dinámica, NVM, CLI y UI Local (`OLED + 4 Botones`)
-- **Orquestación desacoplada (`AppCore` + `DriverCatalog` + `AppConfig`):** `main.c` mínimo; inicialización y `Tick()` selectivos mediante hooks genéricos solo para los drivers/transportes activos. Catálogo de 17 sensores con validación de compatibilidad por puerto/transporte.
+### D. Configuración Dinámica, NVM, Alarmas, CLI y UI Local (`OLED + 4 Botones`)
+- **Orquestación desacoplada (`AppCore` + `DriverCatalog` + `AppConfig`):** `main.c` mínimo; arranque seguro en `STOP`/`PAUSE` (`HIL_AUTO_START = 0`) hasta acción del usuario por botón o UI. Inicialización y `Tick()` selectivos mediante hooks genéricos solo para los drivers/transportes activos, con todos los puertos apagados por defecto.
 - **Persistencia No Volátil (`ConfigNvm`):** almacenamiento A/B fail-safe en Flash Bank 2 (sectores `126`/`127`, `16 KB` reservados en el linker script) con CRC-32 software y fallback automático a defaults.
-- **UI Local (`Ssd1315Oled` + `UiButtons` + `OledUi`):** pantalla OLED `SSD1315` 128×64 compartiendo `I2C1` con `DS3231` (flush por página sucia) y 4 botones (`OK=PF13`, `BACK=PF14`, `HOME=PF15`, `NEXT=PE9` con pull-up interno y debounce `30 ms`). Home (`HH:MM`, `State: RUN/STOP`, SD/cola, puertos activos), submenús `RS-232` (`P1..P5`), `RS-485` (`1..3 device`), `USB`, `ETH`, `RTC` (`[Apply]`) y modal obligatorio `SAVE CHANGES?` (`>SAVE` / `>DISCARD`).
-- **Consola CLI (`ConsoleCli`):** comandos por `USART3` (`COM3`) (`help`, `status`, `drivers`, `port list`, `port set`, `cfg save/load/reset`, `acq run/pause`).
+- **Gestión de Alarmas (`AlarmManager`):** supervisión centralizada de alarmas generales (`SD_MISSING`, `SD_WRITE_ERR`, `QUEUE_FULL`, `RTC_INVALID`) y por puerto (timeouts de comunicación con auto-recuperación en el siguiente ciclo válido + decodificación interna de sensores: Thermo `flags` cada 30 s, Teledyne API `W` cada 30 s, BAM-1020 `status` `P,F,N,R,L,I,M,U,E` y Partisol `STATUS`).
+- **UI Local (`Ssd1315Oled` + `UiButtons` + `OledUi`):** pantalla OLED `SSD1315` 128×64 compartiendo `I2C1` con `DS3231` (flush por página sucia) y 4 botones (`OK=PF13`, `BACK=PF14`, `HOME=PF15`, `NEXT=PE9` con pull-up interno y debounce `30 ms`). Home (`HH:MM`, `State: RUN/STOP`, `Alarms: OK` / `[!] <N>`, puertos activos), menú jerárquico `ALARMS` (`SD`, `RTC`, `RS-232`, `RS-485`, `USB`, `ETH` con detalle por sensor), submenús `Config Ports` (`RS-232`, `RS-485`, `USB`, `ETH`, `RTC [Apply]`) y modal obligatorio `SAVE CHANGES?` (`>SAVE` / `>DISCARD`).
+- **Consola CLI (`ConsoleCli`):** comandos por `USART3` (`COM3`) (`help`, `status`, `alarms`, `drivers`, `port list`, `port set`, `cfg save/load/reset`, `acq run/pause`).
 
 ### E. Ecosistema de Simulación y Pruebas HIL (`ZProbe/` + `tools/`)
 - Simuladores Python con `--self-test` offline: `Thermo.py`, `API.py`, `Partisol.py`, `BAM1020.py` (`8/8 PASS`) y `EthSensorSim.py` (TCP/UDP loopback).
@@ -123,9 +124,9 @@ Documentación técnica detallada: **[Arquitectura](docs/architecture.md)** · *
 ```text
 DATALOGGER/
 ├── Core/
-│   ├── Inc/                  main.h, AppCore.h, AppConfig.h, ConfigNvm.h, ConsoleCli.h,
+│   ├── Inc/                  main.h, AppCore.h, AppConfig.h, ConfigNvm.h, ConsoleCli.h, AlarmManager.h,
 │   │                         OledUi.h, Ssd1315Oled.h, UiButtons.h, PortManager.h, UsbTransport.h, EthTransport.h
-│   └── Src/                  main.c, AppCore.c, AppConfig.c, ConfigNvm.c, ConsoleCli.c,
+│   └── Src/                  main.c, AppCore.c, AppConfig.c, ConfigNvm.c, ConsoleCli.c, AlarmManager.c,
 │                             OledUi.c, Ssd1315Oled.c, UiButtons.c, PortManager.c, UsbTransport.c, EthTransport.c
 ├── Drivers/
 │   ├── Sensors/              SensorDriver.h, DriverCatalog, ThermoDriver, APIDriver, PartisolDriver, BAM1020Driver

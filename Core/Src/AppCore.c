@@ -27,7 +27,7 @@
  * ========================================================= */
 
 #define BUTTON_DEBOUNCE_MS    200U
-#define HIL_AUTO_START        1
+#define HIL_AUTO_START        0
 #define USBX_BYTE_POOL_SIZE   (16U * 1024U)
 
 typedef void (*AppHookFn_t)(void);
