@@ -14,6 +14,9 @@
 #include "UsbTransport.h"
 #include "EthTransport.h"
 #include "ConsoleCli.h"
+#include "Ssd1315Oled.h"
+#include "UiButtons.h"
+#include "OledUi.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -320,6 +323,15 @@ void AppCore_Init(void)
     /* Initialize RTC Service (DS3231) */
     RTC_Service_Init(&hi2c1);
 
+    /* Initialize OLED SSD1315/SSD1306 (I2C1 compartido con DS3231) */
+    (void)Ssd1315_Init(&hi2c1);
+
+    /* Initialize 4 physical UI navigation buttons */
+    UiButtons_Init();
+
+    /* Initialize OLED UI state machine */
+    OledUi_Init();
+
     /* Initialize Storage */
     Storage_Status_t storageStatus = Storage_Init();
 
@@ -369,6 +381,9 @@ void AppCore_Process(void)
 {
     ConsoleCli_Process();
     RTC_Service_Process();
+    UiButtons_Process();
+    OledUi_Process();
+    Ssd1315_FlushStep();
 
     bool currentAcquisitionState = acquisitionActive;
 

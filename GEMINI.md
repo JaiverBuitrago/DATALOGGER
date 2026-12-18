@@ -43,7 +43,7 @@ Este archivo es la **fuente de contexto principal** del repositorio. Si una nuev
 
 ## 3. Estado Actual y Continuidad
 - **Estado del repositorio:** Rama `master` sincronizada con `origin/master` en el commit `7742484`. Sin sprint activo en `.scrum/sprint.md`.
-- **Último sprint ejecutado:** `.scrum/sprint-archive-2026-12-17-config.md` (`AppCore`, `DriverCatalog`, `PartisolDriver` multi-puerto, `AppConfig` + `PortManager_ResetAll`, `ConfigNvm` Bank 2 A/B, `ConsoleCli` `COM3`; compilado con `0 errors, 0 warnings`).
+- **Último sprint ejecutado:** `.scrum/sprint-archive-2026-12-18-oled.md` (`Ssd1315Oled` en `I2C1`, `UiButtons` `PF13/PF14/PF15/PE9`, `OledUi` Home + menú 10 puertos/sensores/`NodeID` + `Save & Apply` / `Reset Defaults` / `Start-Pause` con `OK`; compilado con `0 errors, 0 warnings`).
 - **Pendiente de validación física:**
   - `US-05` del sprint RS-485 (`.scrum/sprint-archive-2026-12-16-rs485.md`): prueba física punto a punto / multi-drop en `PORT_485` cuando se disponga de adaptador USB-RS485 y transceptor MAX3485.
   - Pruebas físicas de `PORT_USB` (sensor CDC-ACM + hub 5V OTG) y `PORT_ETH` en red local con `ZProbe/EthSensorSim.py`.
@@ -63,6 +63,7 @@ Este archivo es la **fuente de contexto principal** del repositorio. Si una nuev
 | 2026-12-16 / `1d1fe03` | Base Ethernet (`PORT_ETH`) | `HAL_ETH` RMII + `LAN8742` + `EthTransport` estático (IPv4/ARP/ICMP/UDP/TCP), `TOTAL_PORTS = 10U`, `ZProbe/EthSensorSim.py` y análisis de pila/RAM | `.scrum/sprint-archive-2026-12-16-eth.md` (`US-01..US-04 DONE`) |
 | 2026-12-16 / `7742484` | Documentación y sincronización remota | Actualización de `README.md` (presentación en 5 partes), `docs/architecture.md`, `docs/port-manager.md`, `docs/drivers.md`, `docs/hil.md`, `docs/roadmap.md` y push a `origin/master` | `git push origin master` (`7742484`) |
 | 2026-12-17 | Configuración dinámica, NVM y CLI previa a OLED | `AppCore` desacoplado (`Init`/`Tick` genéricos), `DriverCatalog`, `PartisolDriver` multi-puerto, `AppConfig` en RAM + `PortManager_ResetAll`/`DataSecurity_ClearDriverRefs`, `ConfigNvm` en Flash Bank 2 (`126`/`127`) y `ConsoleCli` en `COM3` | `.scrum/sprint-archive-2026-12-17-config.md` (`US-00..US-05 DONE`) |
+| 2026-12-18 | Capa física OLED `SSD1315` + 4 botones | Driver `Ssd1315Oled` (`I2C1` compartido con `DS3231`), `UiButtons` (`PF13/PF14/PF15/PE9`), `OledUi` Home/Config Puertos/NodeID/NVM/Run-Stop con `OK` | `.scrum/sprint-archive-2026-12-18-oled.md` (`US-01..US-05 DONE`) |
 
 ---
 
