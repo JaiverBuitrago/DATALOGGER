@@ -21,9 +21,43 @@ static uint8_t DecToBcd(uint8_t val)
     return (uint8_t)(((val / 10U) << 4) | (val % 10U));
 }
 
-static uint8_t BcdToDec(uint8_t val)
+static bool BcdToDecChecked(uint8_t val, uint8_t *out)
 {
-    return (uint8_t)(((val >> 4) * 10U) + (val & 0x0FU));
+    uint8_t high = (uint8_t)(val >> 4);
+    uint8_t low  = (uint8_t)(val & 0x0FU);
+
+    if ((high > 9U) || (low > 9U))
+    {
+        return false;
+    }
+
+    *out = (uint8_t)((high * 10U) + low);
+    return true;
+}
+
+static bool IsLeapYear(uint16_t year)
+{
+    return ((year % 4U == 0U) && (year % 100U != 0U)) || (year % 400U == 0U);
+}
+
+static uint8_t DaysInMonth(uint16_t year, uint8_t month)
+{
+    static const uint8_t daysTable[12] =
+    {
+        31U, 28U, 31U, 30U, 31U, 30U, 31U, 31U, 30U, 31U, 30U, 31U
+    };
+
+    if ((month < 1U) || (month > 12U))
+    {
+        return 0U;
+    }
+
+    if ((month == 2U) && IsLeapYear(year))
+    {
+        return 29U;
+    }
+
+    return daysTable[month - 1U];
 }
 
 DS3231_Status_t DS3231_Init(I2C_HandleTypeDef *hi2c)
@@ -78,6 +112,9 @@ DS3231_Status_t DS3231_Init(I2C_HandleTypeDef *hi2c)
 DS3231_Status_t DS3231_GetDateTime(DS3231_DateTime_t *dt)
 {
     uint8_t raw[7];
+    uint8_t yearLow = 0U;
+    uint8_t maxDay = 0U;
+    DS3231_DateTime_t parsed;
 
     if ((rtc_hi2c == NULL) || (dt == NULL))
     {
@@ -90,14 +127,36 @@ DS3231_Status_t DS3231_GetDateTime(DS3231_DateTime_t *dt)
         return DS3231_I2C_ERROR;
     }
 
-    dt->seconds   = BcdToDec(raw[0] & 0x7FU);
-    dt->minutes   = BcdToDec(raw[1] & 0x7FU);
-    dt->hours     = BcdToDec(raw[2] & 0x3FU); /* Forzado a modo 24h */
-    dt->dayOfWeek = BcdToDec(raw[3] & 0x07U);
-    dt->day       = BcdToDec(raw[4] & 0x3FU);
-    dt->month     = BcdToDec(raw[5] & 0x1FU);
-    dt->year      = 2000U + (uint16_t)BcdToDec(raw[6]);
+    /* Reject 12-hour format (bit 6 = 1); driver operates strictly in 24-hour mode */
+    if ((raw[2] & 0x40U) != 0U)
+    {
+        return DS3231_I2C_ERROR;
+    }
 
+    if (!BcdToDecChecked((uint8_t)(raw[0] & 0x7FU), &parsed.seconds) ||
+        !BcdToDecChecked((uint8_t)(raw[1] & 0x7FU), &parsed.minutes) ||
+        !BcdToDecChecked((uint8_t)(raw[2] & 0x3FU), &parsed.hours) ||
+        !BcdToDecChecked((uint8_t)(raw[3] & 0x07U), &parsed.dayOfWeek) ||
+        !BcdToDecChecked((uint8_t)(raw[4] & 0x3FU), &parsed.day) ||
+        !BcdToDecChecked((uint8_t)(raw[5] & 0x1FU), &parsed.month) ||
+        !BcdToDecChecked(raw[6], &yearLow))
+    {
+        return DS3231_I2C_ERROR;
+    }
+
+    parsed.year = (uint16_t)(2000U + (uint16_t)yearLow);
+    maxDay = DaysInMonth(parsed.year, parsed.month);
+
+    if ((parsed.seconds > 59U) || (parsed.minutes > 59U) || (parsed.hours > 23U) ||
+        (parsed.dayOfWeek < 1U) || (parsed.dayOfWeek > 7U) ||
+        (parsed.month < 1U) || (parsed.month > 12U) ||
+        (parsed.year < 2000U) || (parsed.year > 2099U) ||
+        (maxDay == 0U) || (parsed.day < 1U) || (parsed.day > maxDay))
+    {
+        return DS3231_I2C_ERROR;
+    }
+
+    *dt = parsed;
     return DS3231_OK;
 }
 

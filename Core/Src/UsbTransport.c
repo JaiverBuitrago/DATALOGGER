@@ -59,6 +59,7 @@ static UX_HOST_CLASS_CDC_ACM_LINE_CODING s_lineCoding = {
 };
 static bool s_hasLineConfig = false;
 static bool s_lineConfigPending = false;
+static bool s_lineConfigDirty = false;
 
 /* =========================================================
  * Internal Helpers & USBX Callbacks
@@ -131,6 +132,7 @@ static void UsbTransport_ApplyPendingLineCoding(void)
         UX_TRANSFER_STATE_RESET(transferRequest);
         s_lineCodingStartTick = HAL_GetTick();
         s_lineCodingState = USB_LINE_CODING_RUNNING;
+        s_lineConfigDirty = false;
     }
 
     if (s_lineCodingState == USB_LINE_CODING_RUNNING)
@@ -140,12 +142,12 @@ static void UsbTransport_ApplyPendingLineCoding(void)
         if (state == UX_STATE_NEXT)
         {
             s_lineCodingState = USB_LINE_CODING_IDLE;
-            s_lineConfigPending = false;
+            s_lineConfigPending = s_lineConfigDirty;
         }
         else if ((state == UX_STATE_EXIT) || (state == UX_STATE_ERROR))
         {
             s_lineCodingState = USB_LINE_CODING_IDLE;
-            s_lineConfigPending = false;
+            s_lineConfigPending = s_lineConfigDirty;
         }
         else if ((HAL_GetTick() - s_lineCodingStartTick) >= USB_TRANSPORT_EP0_TIMEOUT_MS)
         {
@@ -163,7 +165,7 @@ static void UsbTransport_ApplyPendingLineCoding(void)
             }
 
             s_lineCodingState = USB_LINE_CODING_IDLE;
-            s_lineConfigPending = false;
+            s_lineConfigPending = s_lineConfigDirty;
         }
     }
 }
@@ -307,6 +309,7 @@ bool UsbTransport_Init(void)
     s_rxHead = 0U;
     s_rxTail = 0U;
     s_lineConfigPending = false;
+    s_lineConfigDirty = false;
     s_lineCodingState = USB_LINE_CODING_IDLE;
     s_lineCodingStartTick = 0U;
     memset(&s_cdcReception, 0, sizeof(s_cdcReception));
@@ -384,6 +387,10 @@ void UsbTransport_ConfigureLine(uint32_t baudRate, uint32_t wordLength, uint32_t
 
     s_hasLineConfig = true;
     s_lineConfigPending = true;
+    if (s_lineCodingState == USB_LINE_CODING_RUNNING)
+    {
+        s_lineConfigDirty = true;
+    }
 
     UsbTransport_ApplyPendingLineCoding();
 }

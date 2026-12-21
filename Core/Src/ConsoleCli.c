@@ -106,32 +106,32 @@ static bool Cli_ParsePort(const char *arg, PortIndex_t *outPort)
         return false;
     }
 
-    if (Cli_StrCaseEq(arg, "p1") || Cli_StrCaseEq(arg, "1") || Cli_StrCaseEq(arg, "0"))
+    if (Cli_StrCaseEq(arg, "p1") || Cli_StrCaseEq(arg, "0"))
     {
         *outPort = PORT_1;
         return true;
     }
-    if (Cli_StrCaseEq(arg, "p2") || Cli_StrCaseEq(arg, "2"))
+    if (Cli_StrCaseEq(arg, "p2") || Cli_StrCaseEq(arg, "1"))
     {
         *outPort = PORT_2;
         return true;
     }
-    if (Cli_StrCaseEq(arg, "p3") || Cli_StrCaseEq(arg, "3"))
+    if (Cli_StrCaseEq(arg, "p3") || Cli_StrCaseEq(arg, "2"))
     {
         *outPort = PORT_3;
         return true;
     }
-    if (Cli_StrCaseEq(arg, "p4") || Cli_StrCaseEq(arg, "4"))
+    if (Cli_StrCaseEq(arg, "p4") || Cli_StrCaseEq(arg, "3"))
     {
         *outPort = PORT_4;
         return true;
     }
-    if (Cli_StrCaseEq(arg, "p5") || Cli_StrCaseEq(arg, "5"))
+    if (Cli_StrCaseEq(arg, "p5") || Cli_StrCaseEq(arg, "4"))
     {
         *outPort = PORT_5;
         return true;
     }
-    if (Cli_StrCaseEq(arg, "485") || Cli_StrCaseEq(arg, "485_1"))
+    if (Cli_StrCaseEq(arg, "485") || Cli_StrCaseEq(arg, "485_1") || Cli_StrCaseEq(arg, "5"))
     {
         *outPort = PORT_485;
         return true;
@@ -358,7 +358,7 @@ static void Cli_CmdPortSet(int argc, char *argv[])
     PortIndex_t portIdx = PORT_1;
     if (!Cli_ParsePort(argv[2], &portIdx))
     {
-        printf("[CLI] ERR invalid port '%s' (use 1..5, P1..P5, 485, 485_2, 485_3, USB, ETH)\r\n",
+        printf("[CLI] ERR invalid port '%s' (use 0..9, P1..P5, 485, 485_2, 485_3, USB, ETH)\r\n",
                argv[2]);
         return;
     }

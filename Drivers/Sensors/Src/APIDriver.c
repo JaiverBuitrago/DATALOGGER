@@ -862,15 +862,11 @@ static bool Api_IsSampleValid(
         return false;
     }
 
-    /* Desactivado temporalmente: límites min/max no aplican por ahora.
-     * Valores fuera de rango (p. ej. -73.7 ppb) se aceptan y se acumulan.
-     *
     if ((value < apiModelInfo[model].minValue) ||
         (value > apiModelInfo[model].maxValue))
     {
         return false;
     }
-    */
 
     return true;
 }
@@ -1049,7 +1045,8 @@ static bool Api_FormatConcentration(
 
     scaledValue = (double)value * 1000.0;
 
-    if ((scaledValue > ((double)INT32_MAX - 1.0)) ||
+    if ((value != value) ||
+        (scaledValue > ((double)INT32_MAX - 1.0)) ||
         (scaledValue < ((double)INT32_MIN + 1.0)))
     {
         return false;

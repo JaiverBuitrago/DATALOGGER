@@ -576,14 +576,14 @@ static void Icmp_HandleRx(const uint8_t *srcMac, const uint8_t *srcIp,
         return;
     }
 
-    uint16_t totalIpLen = (uint16_t)(IPV4_HDR_LEN + icmpLen);
-    if ((uint16_t)(ETH_HDR_LEN + totalIpLen) > ETH_FRAME_BUF_SIZE)
+    uint32_t totalIpLen = (uint32_t)IPV4_HDR_LEN + (uint32_t)icmpLen;
+    if (((uint32_t)ETH_HDR_LEN + totalIpLen) > (uint32_t)ETH_FRAME_BUF_SIZE)
     {
         return;
     }
 
     Eth_FillEthHeader(s_ethTxBuf, srcMac, ETH_TYPE_IPV4);
-    Eth_FillIpv4Header(&s_ethTxBuf[ETH_HDR_LEN], totalIpLen, IP_PROTO_ICMP, srcIp);
+    Eth_FillIpv4Header(&s_ethTxBuf[ETH_HDR_LEN], (uint16_t)totalIpLen, IP_PROTO_ICMP, srcIp);
 
     uint8_t *reply = &s_ethTxBuf[ETH_HDR_LEN + IPV4_HDR_LEN];
     memcpy(reply, icmp, icmpLen);
@@ -592,7 +592,7 @@ static void Icmp_HandleRx(const uint8_t *srcMac, const uint8_t *srcIp,
     WriteBe16(&reply[2], 0U);
     WriteBe16(&reply[2], Ip_Checksum(reply, icmpLen));
 
-    (void)Eth_SendRawFrame((uint16_t)(ETH_HDR_LEN + totalIpLen));
+    (void)Eth_SendRawFrame((uint16_t)((uint32_t)ETH_HDR_LEN + totalIpLen));
 }
 
 /* ============================================================================
@@ -999,7 +999,9 @@ static void Eth_ProcessRxFrame(const uint8_t *frame, uint16_t len)
     }
 
     uint16_t totalIpLen = ReadBe16(&ip[2]);
-    if ((totalIpLen < ihl) || ((uint16_t)(ETH_HDR_LEN + totalIpLen) > len))
+    if ((((uint32_t)ETH_HDR_LEN + (uint32_t)ihl) > (uint32_t)len) ||
+        (totalIpLen < ihl) ||
+        (((uint32_t)ETH_HDR_LEN + (uint32_t)totalIpLen) > (uint32_t)len))
     {
         return;
     }
@@ -1063,6 +1065,42 @@ static void Eth_ProcessRxFrame(const uint8_t *frame, uint16_t len)
  * PHY Link Polling
  * ============================================================================ */
 
+static void Eth_ResetRxPoolAndDescriptors(void)
+{
+    if (heth.Init.RxDesc != NULL)
+    {
+        for (uint32_t i = 0U; i < ETH_RX_DESC_CNT; i++)
+        {
+            ETH_DMADescTypeDef *dmarxdesc = heth.Init.RxDesc + i;
+            dmarxdesc->DESC0       = 0U;
+            dmarxdesc->DESC1       = 0U;
+            dmarxdesc->DESC2       = 0U;
+            dmarxdesc->DESC3       = 0U;
+            dmarxdesc->BackupAddr0 = 0U;
+            dmarxdesc->BackupAddr1 = 0U;
+            heth.RxDescList.RxDesc[i] = (uint32_t)dmarxdesc;
+        }
+
+        heth.RxDescList.RxDescIdx      = 0U;
+        heth.RxDescList.RxDescCnt      = 0U;
+        heth.RxDescList.RxBuildDescIdx = 0U;
+        heth.RxDescList.RxBuildDescCnt = 0U;
+        heth.RxDescList.ItMode         = 0U;
+        heth.RxDescList.pRxStart       = NULL;
+        heth.RxDescList.pRxEnd         = NULL;
+        heth.RxDescList.RxDataLength   = 0U;
+
+        heth.Instance->DMACRDRLR = (uint32_t)(ETH_RX_DESC_CNT - 1U);
+        heth.Instance->DMACRDLAR = (uint32_t)heth.Init.RxDesc;
+        heth.Instance->DMACRDTPR = (uint32_t)(heth.Init.RxDesc + (uint32_t)(ETH_RX_DESC_CNT - 1U));
+    }
+
+    memset(s_ethRxPoolUsed, 0, sizeof(s_ethRxPoolUsed));
+    s_rxPktChain.count    = 0U;
+    s_rxPktChain.totalLen = 0U;
+    s_ethRxPending        = false;
+}
+
 static void Eth_PollPhyLink(void)
 {
     uint32_t now = HAL_GetTick();
@@ -1102,6 +1140,7 @@ static void Eth_PollPhyLink(void)
     else if (!newLinkUp && s_linkUp)
     {
         (void)HAL_ETH_Stop_IT(&heth);
+        Eth_ResetRxPoolAndDescriptors();
         if (s_dmaTxInFlight)
         {
             (void)HAL_ETH_ReleaseTxPacket(&heth);

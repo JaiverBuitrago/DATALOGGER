@@ -14,6 +14,7 @@
 #include <string.h>
 #include <float.h>
 #include <limits.h>
+#include <math.h>
 
 /* =========================================================
  * Configuracion general
@@ -178,10 +179,11 @@ static bool Partisol_ParseLine(const uint8_t *data, uint16_t length,
             if (chIndex < PARTISOL_MAX_CHANNELS)
             {
                 float v = 0.0f;
-                if (Partisol_IsNumeric(&data[start], fieldLen, &v))
+                if (!Partisol_IsNumeric(&data[start], fieldLen, &v))
                 {
-                    values[chIndex] = v;
+                    return false;
                 }
+                values[chIndex] = v;
                 chIndex++;
             }
         }
@@ -209,7 +211,7 @@ static bool Partisol_ParseLine(const uint8_t *data, uint16_t length,
 static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
                                  uint8_t count)
 {
-    char line[PARTISOL_MAX_LINE_SIZE];
+    char line[DATA_SECURITY_CSV_LINE_SIZE];
     char filename[24];
     char timestampText[20];
     char formatted[PARTISOL_MAX_CHANNELS][16];
@@ -231,6 +233,14 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
     for (uint8_t i = 0U; i < count && i < PARTISOL_MAX_CHANNELS; i++)
     {
         double scaled = (double)values[i] * 1000.0;
+        if (!isfinite(scaled) ||
+            scaled > ((double)INT32_MAX - 0.5) ||
+            scaled < ((double)INT32_MIN + 0.5))
+        {
+            partisolPortDiag[port].formatErrorCount++;
+            partisolDiag.formatErrorCount++;
+            return false;
+        }
         int32_t milli = (scaled >= 0.0) ? (int32_t)(scaled + 0.5)
                                         : (int32_t)(scaled - 0.5);
         int32_t intPart = milli / 1000;
@@ -264,7 +274,7 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
     {
         add = snprintf(line + written, sizeof(line) - (size_t)written,
                        ",%s", formatted[i]);
-        if (add <= 0)
+        if (add <= 0 || add >= (int)(sizeof(line) - (size_t)written))
         {
             partisolPortDiag[port].formatErrorCount++;
             partisolDiag.formatErrorCount++;
@@ -274,7 +284,7 @@ static bool Partisol_QueueCsvRow(uint8_t port, const float *values,
     }
 
     add = snprintf(line + written, sizeof(line) - (size_t)written, "\r\n");
-    if (add <= 0)
+    if (add <= 0 || add >= (int)(sizeof(line) - (size_t)written))
     {
         partisolPortDiag[port].formatErrorCount++;
         partisolDiag.formatErrorCount++;

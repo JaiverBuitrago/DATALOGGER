@@ -160,7 +160,7 @@ struct PortContainer
 
     /* Temporización */
 
-    uint32_t responseStartTick;
+    volatile uint32_t responseStartTick;
     uint32_t lastStreamRxByteTick;
 
 
@@ -2476,32 +2476,40 @@ static void PortManager_ProcessPort(
                     break;
                 }
 
-                if ((config->ProcessResponse != NULL) &&
-                    (port->receivedLength > 0U))
                 {
-                    /* En modo continuo, RxEventCallback ya alternó
-                     * activeRxBuffer al siguiente buffer para el DMA. */
-                    port->readyRxBuffer = (port->activeRxBuffer == runtime->rxBufferA)
-                        ? runtime->rxBufferB
-                        : runtime->rxBufferA;
+                    uint32_t primask = __get_PRIMASK();
+                    __disable_irq();
 
-                    port->readyLength    = port->receivedLength;
-                    port->readyCallback  = config->ProcessResponse;
-                    port->processPending = true;
+                    if ((config->ProcessResponse != NULL) &&
+                        (port->receivedLength > 0U))
+                    {
+                        /* En modo continuo, RxEventCallback ya alternó
+                         * activeRxBuffer al siguiente buffer para el DMA. */
+                        port->readyRxBuffer = (port->activeRxBuffer == runtime->rxBufferA)
+                            ? runtime->rxBufferB
+                            : runtime->rxBufferA;
+
+                        port->readyLength    = port->receivedLength;
+                        port->readyCallback  = config->ProcessResponse;
+                        port->processPending = true;
+                    }
+
+                    /* Mantener currentCommand y rxDmaActive en PORT_WAIT_RX */
+
+                    port->receivedLength = 0U;
+                    port->scanOffset     = 0U;
+                    port->txComplete     = false;
+                    port->rxComplete     = false;
+                    port->rxError        = false;
+                    port->rxBufferFull   = false;
+                    port->uartErrorCode  = HAL_UART_ERROR_NONE;
+                    port->rxDmaActive    = true;
+                    port->state          = PORT_WAIT_RX;
+                    runtime->pending     = false;
+
+                    __set_PRIMASK(primask);
                 }
 
-                /* Mantener currentCommand y rxDmaActive en PORT_WAIT_RX */
-
-                port->receivedLength = 0U;
-                port->scanOffset     = 0U;
-                port->txComplete     = false;
-                port->rxComplete     = false;
-                port->rxError        = false;
-                port->rxBufferFull   = false;
-                port->uartErrorCode  = HAL_UART_ERROR_NONE;
-                port->rxDmaActive    = true;
-                port->state          = PORT_WAIT_RX;
-                runtime->pending     = false;
                 port->responseStartTick = HAL_GetTick();
                 runtime->lastExecution  = port->responseStartTick;
 
@@ -2772,37 +2780,57 @@ void HAL_UARTEx_RxEventCallback(
         }
 
 
-        port->receivedLength = Size;
-
-        port->rxComplete = true;
-
-        /* Para modo continuo (streaming): rearmar RX DMA inmediatamente
-         * para seguir recibiendo la siguiente línea sin depender de un
-         * nuevo comando de solicitud. */
-
-        if (config->continuous_rx)
         {
-            runtime->useBufferB = !runtime->useBufferB;
+            uint8_t *nextRxBuffer = NULL;
+            uint32_t primask = __get_PRIMASK();
+            __disable_irq();
 
-            port->activeRxBuffer = runtime->useBufferB
-                ? runtime->rxBufferB
-                : runtime->rxBufferA;
-
-            status = HAL_UARTEx_ReceiveToIdle_DMA(
-                huart,
-                port->activeRxBuffer,
-                config->maxResponseSize
-            );
-
-            if (status == HAL_OK)
+            if (config->continuous_rx)
             {
-                port->rxDmaActive = true;
+                /* Evitar sobrescribir una trama aún no consumida en main-loop */
+                if (!port->rxComplete)
+                {
+                    port->receivedLength = Size;
+                    port->rxComplete     = true;
+
+                    runtime->useBufferB  = !runtime->useBufferB;
+                    port->activeRxBuffer = runtime->useBufferB
+                        ? runtime->rxBufferB
+                        : runtime->rxBufferA;
+                }
+
+                nextRxBuffer = port->activeRxBuffer;
             }
             else
             {
-                port->uartErrorCode = HAL_UART_GetError(huart);
+                port->receivedLength = Size;
+                port->rxComplete     = true;
+            }
 
-                port->rxError = true;
+            __set_PRIMASK(primask);
+
+            /* Para modo continuo (streaming): rearmar RX DMA inmediatamente
+             * para seguir recibiendo la siguiente línea sin depender de un
+             * nuevo comando de solicitud. */
+
+            if (config->continuous_rx)
+            {
+                status = HAL_UARTEx_ReceiveToIdle_DMA(
+                    huart,
+                    nextRxBuffer,
+                    config->maxResponseSize
+                );
+
+                if (status == HAL_OK)
+                {
+                    port->rxDmaActive = true;
+                }
+                else
+                {
+                    port->uartErrorCode = HAL_UART_GetError(huart);
+
+                    port->rxError = true;
+                }
             }
         }
 

@@ -14,12 +14,40 @@ static bool IsLeapYear(uint16_t year)
     return ((year % 4U == 0U) && (year % 100U != 0U)) || (year % 400U == 0U);
 }
 
+static const uint8_t kDaysInMonth[12] =
+{
+    31U, 28U, 31U, 30U, 31U, 30U, 31U, 31U, 30U, 31U, 30U, 31U
+};
+
+static bool IsValidDateTime(const DS3231_DateTime_t *dt)
+{
+    if ((dt == NULL) || (dt->year < 1970U) ||
+        (dt->month < 1U) || (dt->month > 12U) ||
+        (dt->hours > 23U) || (dt->minutes > 59U) || (dt->seconds > 59U))
+    {
+        return false;
+    }
+
+    uint8_t maxDay = kDaysInMonth[dt->month - 1U];
+    if ((dt->month == 2U) && IsLeapYear(dt->year))
+    {
+        maxDay = 29U;
+    }
+
+    return (dt->day >= 1U) && (dt->day <= maxDay);
+}
+
 static uint32_t DateTimeToEpoch(const DS3231_DateTime_t *dt)
 {
     static const uint16_t daysBeforeMonth[12] =
     {
         0U, 31U, 59U, 90U, 120U, 151U, 181U, 212U, 243U, 273U, 304U, 334U
     };
+
+    if (!IsValidDateTime(dt))
+    {
+        return 0U;
+    }
 
     uint32_t days = 0U;
 
@@ -45,11 +73,6 @@ static uint32_t DateTimeToEpoch(const DS3231_DateTime_t *dt)
 
 static void EpochToDateTime(uint32_t epoch, DS3231_DateTime_t *dt)
 {
-    static const uint8_t daysInMonth[12] =
-    {
-        31U, 28U, 31U, 30U, 31U, 30U, 31U, 31U, 30U, 31U, 30U, 31U
-    };
-
     uint32_t remSeconds = epoch % 86400UL;
     uint32_t days = epoch / 86400UL;
 
@@ -77,7 +100,7 @@ static void EpochToDateTime(uint32_t epoch, DS3231_DateTime_t *dt)
     uint8_t month = 0U;
     while (month < 11U)
     {
-        uint32_t dim = daysInMonth[month];
+        uint32_t dim = kDaysInMonth[month];
         if ((month == 1U) && IsLeapYear(year))
         {
             dim++;
@@ -98,7 +121,7 @@ static bool SyncFromHardware(void)
 {
     DS3231_DateTime_t dt;
 
-    if (DS3231_GetDateTime(&dt) != DS3231_OK)
+    if ((DS3231_GetDateTime(&dt) != DS3231_OK) || !IsValidDateTime(&dt))
     {
         return false;
     }

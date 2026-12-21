@@ -14,6 +14,7 @@
  * ========================================================= */
 
 #define DATA_SECURITY_CSV_HEADER_SIZE   128U
+#define DATA_SECURITY_CSV_LINE_SIZE     160U
 
 /* =========================================================
  * Registro único de una fila CSV en la cola circular.
@@ -25,7 +26,7 @@ typedef struct
 {
     char filename[24];      /* "P1_T42C.csv" o "P5_API400A.csv" */
     char header[DATA_SECURITY_CSV_HEADER_SIZE]; /* cab. ej. "timestamp,NO,..." */
-    char line[112];         /* fila CSV completa formateada */
+    char line[DATA_SECURITY_CSV_LINE_SIZE];     /* fila CSV completa formateada */
 } DataSecurity_CsvRow_t;
 
 /* =========================================================
