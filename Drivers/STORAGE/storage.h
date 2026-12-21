@@ -16,7 +16,8 @@ typedef enum
     STORAGE_WRITE_ERROR,
     STORAGE_CLOSE_ERROR,
     STORAGE_SEEK_ERROR,
-    STORAGE_DELETE_ERROR
+    STORAGE_DELETE_ERROR,
+    STORAGE_NOT_FOUND
 } Storage_Status_t;
 
 typedef struct

@@ -30,7 +30,10 @@ typedef enum
     SD_BUSY_TIMEOUT,
 
     /* CSD */
-    SD_CMD9_ERROR
+    SD_CMD9_ERROR,
+
+    /* Parámetros */
+    SD_INVALID_PARAM
 
 } SD_Status_t;
 

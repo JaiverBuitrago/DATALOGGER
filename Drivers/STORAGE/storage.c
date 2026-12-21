@@ -215,7 +215,11 @@ Storage_Status_t Storage_AppendFile(const char *filename,
         return STORAGE_OPEN_ERROR;
     }
 
-    f_lseek(&file, f_size(&file));
+    if (f_lseek(&file, f_size(&file)) != FR_OK)
+    {
+        f_close(&file);
+        return STORAGE_SEEK_ERROR;
+    }
 
     if (f_write(&file, data, size, &bw) != FR_OK || bw != size)
     {
@@ -283,8 +287,21 @@ Storage_Status_t Storage_FileSize(const char *filename,
                                   DWORD *size)
 {
     FILINFO info;
+    FRESULT fr;
 
-    if (f_stat(filename, &info) != FR_OK)
+    if (size == NULL)
+    {
+        return STORAGE_OPEN_ERROR;
+    }
+
+    fr = f_stat(filename, &info);
+
+    if (fr == FR_NO_FILE || fr == FR_NO_PATH)
+    {
+        return STORAGE_NOT_FOUND;
+    }
+
+    if (fr != FR_OK)
     {
         return STORAGE_OPEN_ERROR;
     }

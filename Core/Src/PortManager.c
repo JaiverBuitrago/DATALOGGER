@@ -535,7 +535,14 @@ void PortManager_ConfigureTransport(
     ports[port].dePort        = dePort;
     ports[port].dePin         = dePin;
 
-    PortManager_SetRs485De(&ports[port], false);
+    {
+        PhysicalBusState_t *bus = PortManager_FindPhysicalBus(ports[port].huart);
+
+        if ((bus == NULL) || (!bus->busBusy) || (bus->activeLogicalPort == (uint8_t)port))
+        {
+            PortManager_SetRs485De(&ports[port], false);
+        }
+    }
 }
 
 void PortManager_ConfigureEthEndpoint(
@@ -1749,7 +1756,12 @@ void PortManager_OnPause(void)
 
         if (port->state == PORT_OFF)
         {
-            PortManager_SetRs485De(port, false);
+            PhysicalBusState_t *bus = PortManager_FindPhysicalBus(port->huart);
+
+            if ((bus == NULL) || (!bus->busBusy) || (bus->activeLogicalPort == i))
+            {
+                PortManager_SetRs485De(port, false);
+            }
             continue;
         }
 
@@ -2943,7 +2955,12 @@ void PortManager_Process(void)
 
         if (port->state == PORT_OFF)
         {
-            PortManager_SetRs485De(port, false);
+            PhysicalBusState_t *bus = PortManager_FindPhysicalBus(port->huart);
+
+            if ((bus == NULL) || (!bus->busBusy) || (bus->activeLogicalPort == i))
+            {
+                PortManager_SetRs485De(port, false);
+            }
             continue;
         }
 

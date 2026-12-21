@@ -302,10 +302,26 @@ void AppCore_ApplyConfig(void)
 
         if (pc->useCustomNodeId)
         {
-            if ((pc->driverId >= DRIVER_ID_THERMO_42C) &&
-                (pc->driverId <= DRIVER_ID_THERMO_49I))
+            const DriverCatalogEntry_t *entry = DriverCatalog_GetEntry(pc->driverId);
+            if ((entry == NULL) || ((entry->caps & DRV_CAP_CUSTOM_NODE_ID) == 0U))
             {
-                ThermoDriver_SetPortDeviceId(i, (uint8_t)pc->nodeId);
+                printf("[APP] Ignore custom nodeId: port=%u drv=%u lacks capability\r\n",
+                       (unsigned int)i,
+                       (unsigned int)pc->driverId);
+            }
+            else if ((pc->driverId >= DRIVER_ID_THERMO_42C) &&
+                     (pc->driverId <= DRIVER_ID_THERMO_49I))
+            {
+                if (pc->nodeId > 127U)
+                {
+                    printf("[APP] Ignore invalid Thermo nodeId=%u on port=%u (max 127)\r\n",
+                           (unsigned int)pc->nodeId,
+                           (unsigned int)i);
+                }
+                else
+                {
+                    ThermoDriver_SetPortDeviceId(i, (uint8_t)pc->nodeId);
+                }
             }
             else if ((pc->driverId >= DRIVER_ID_API_400A) &&
                      (pc->driverId <= DRIVER_ID_API_101A))
@@ -462,6 +478,13 @@ void AppCore_Process(void)
     /* En RUN (flushAll == false) se acumula y se escribe por lotes;
        en PAUSE (flushAll == true) se vacía toda la cola de inmediato. */
     DataSecurity_Process(!currentAcquisitionState);
+    {
+        DataSecurity_Status_t ds = DataSecurity_GetStatus();
+        if (!ds.sd_ready)
+        {
+            sdReady = false;
+        }
+    }
     AlarmManager_Process();
 
     /* Forzar pausa automática solo si la cola sigue llena tras intentar guardar */

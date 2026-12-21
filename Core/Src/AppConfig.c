@@ -1,6 +1,7 @@
 #include "AppConfig.h"
 #include "ConfigNvm.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static AppConfig_t s_appConfig;
@@ -104,6 +105,27 @@ bool AppConfig_SetPort(PortIndex_t port, const AppPortConfig_t *cfg)
     {
         if (!DriverCatalog_IsCompatible(cfg->driverId, port, cfg->transportMode))
         {
+            return false;
+        }
+    }
+
+    if (cfg->useCustomNodeId)
+    {
+        const DriverCatalogEntry_t *entry = DriverCatalog_GetEntry(cfg->driverId);
+        if ((entry == NULL) || ((entry->caps & DRV_CAP_CUSTOM_NODE_ID) == 0U))
+        {
+            printf("[CFG] Reject custom nodeId: port=%u drv=%u lacks capability\r\n",
+                   (unsigned int)port,
+                   (unsigned int)cfg->driverId);
+            return false;
+        }
+
+        if ((cfg->driverId >= DRIVER_ID_THERMO_42C) &&
+            (cfg->driverId <= DRIVER_ID_THERMO_49I) &&
+            (cfg->nodeId > 127U))
+        {
+            printf("[CFG] Reject custom nodeId=%u: Thermo max is 127\r\n",
+                   (unsigned int)cfg->nodeId);
             return false;
         }
     }

@@ -772,6 +772,14 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
 
         double sumSnapshot[3] = { acc->sum[0], acc->sum[1], acc->sum[2] };
 
+        /* Reiniciar el acumulador antes de encolar para evitar duplicados o reentrancia */
+        for (uint8_t g = 0U; g < 3U; g++)
+        {
+            acc->sum[g] = 0.0;
+        }
+        acc->validSampleCount = 0U;
+        acc->windowStartTick = 0U;
+
         if (primask == 0U)
         {
             __enable_irq();
@@ -825,29 +833,8 @@ static void Thermo_FlushAverages(uint32_t currentTick, bool force)
             validRatio = 1.0f;
         }
 
-        if (Thermo_QueueCsvRow(i, model, averages, validRatio))
-        {
-            primask = __get_PRIMASK();
-            __disable_irq();
-
-            /* Reiniciar contadores y acumuladores */
-            for (uint8_t g = 0U; g < 3U; g++)
-            {
-                acc->sum[g] -= sumSnapshot[g];
-            }
-            acc->validSampleCount -= countSnapshot;
-            acc->windowStartTick = (acc->validSampleCount > 0U) ? currentTick : 0U;
-
-            if (primask == 0U)
-            {
-                __enable_irq();
-            }
-        }
-        /*
-         * Si la fila no se pudo formatear, el acumulador se conserva para
-         * reintentar en el próximo Tick. DataSecurity es quien decide si la
-         * cola está llena y fuerza la pausa, no este driver.
-         */
+        /* El acumulador ya se reinició en la sección crítica previa. */
+        (void)Thermo_QueueCsvRow(i, model, averages, validRatio);
     }
 }
 
@@ -1050,7 +1037,11 @@ static bool Thermo_QueueCsvRow(
     }
 
     /* Una sola capa de almacenamiento: cola RAM + SD en DataSecurity. */
-    DataSecurity_EnqueueCsv(filename, thermoModelInfo[model].csvHeader, line);
+    if (!DataSecurity_EnqueueCsv(filename, thermoModelInfo[model].csvHeader, line))
+    {
+        thermoDiagnostics.queueOverflowCount++;
+        return false;
+    }
 
     printf("[THERMO] queued port=P%u model=%u file=%s line=%s",
            (unsigned int)(port + 1U),

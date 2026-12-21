@@ -127,7 +127,7 @@ void AlarmManager_Process(void)
 {
     uint32_t mask = 0U;
 
-    if (!AppCore_IsSdReady())
+    if (!AppCore_IsSdReady() || !DataSecurity_GetStatus().sd_ready)
     {
         mask |= (uint32_t)ALM_GEN_SD_MISSING;
     }

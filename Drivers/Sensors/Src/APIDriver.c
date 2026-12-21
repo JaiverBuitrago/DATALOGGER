@@ -955,6 +955,14 @@ static void Api_FlushAverages(uint32_t currentTick, bool force)
 
         double sumSnapshot[3] = { acc->sum[0], acc->sum[1], acc->sum[2] };
 
+        /* Reiniciar el acumulador antes de encolar para evitar duplicados o reentrancia */
+        for (uint8_t g = 0U; g < 3U; g++)
+        {
+            acc->sum[g] = 0.0;
+        }
+        acc->validSampleCount = 0U;
+        acc->windowStartTick = 0U;
+
         if (primask == 0U)
         {
             __enable_irq();
@@ -998,29 +1006,8 @@ static void Api_FlushAverages(uint32_t currentTick, bool force)
             validRatio = 1.0f;
         }
 
-        if (Api_QueueCsvRow(i, model, averages, validRatio))
-        {
-            primask = __get_PRIMASK();
-            __disable_irq();
-
-            for (uint8_t g = 0U; g < 3U; g++)
-            {
-                acc->sum[g] -= sumSnapshot[g];
-            }
-
-            acc->validSampleCount -= countSnapshot;
-            acc->windowStartTick = (acc->validSampleCount > 0U) ? currentTick : 0U;
-
-            if (primask == 0U)
-            {
-                __enable_irq();
-            }
-        }
-        /*
-         * Si la fila no se pudo formatear, el acumulador se conserva para
-         * reintentar en el proximo Tick. DataSecurity es quien decide si la
-         * cola esta llena y fuerza la pausa, no este driver.
-         */
+        /* El acumulador ya se reinicio en la seccion critica previa. */
+        (void)Api_QueueCsvRow(i, model, averages, validRatio);
     }
 }
 
@@ -1237,7 +1224,11 @@ static bool Api_QueueCsvRow(
     }
 
     /* Una sola capa de almacenamiento: cola RAM + SD en DataSecurity. */
-    DataSecurity_EnqueueCsv(filename, apiModelInfo[model].csvHeader, line);
+    if (!DataSecurity_EnqueueCsv(filename, apiModelInfo[model].csvHeader, line))
+    {
+        apiDiagnostics.queueOverflowCount++;
+        return false;
+    }
 
     printf("[API] queued port=P%u model=%s file=%s line=%s",
            (unsigned int)(port + 1U),
@@ -1554,6 +1545,42 @@ static void Api_AppendSummaryTag(char *summary, size_t maxSize, const char *tag)
     }
 }
 
+static uint16_t Api_GetExpectedDeviceId(uint8_t port)
+{
+    PortStatusSnapshot_t snap;
+
+    if (port >= API_PORT_COUNT)
+    {
+        return 0U;
+    }
+
+    if (apiPortCustomIdSet[port])
+    {
+        return apiPortDeviceId[port];
+    }
+
+    if (apiPortActive[port] && ((uint32_t)apiPortModel[port] < (uint32_t)API_MODEL_COUNT))
+    {
+        return apiModelInfo[apiPortModel[port]].deviceId;
+    }
+
+    /* Antes de la primera medicion, resolver el modelo desde el driver registrado. */
+    if (PortManager_GetPortSnapshot((PortIndex_t)port, &snap) && (snap.driver != NULL))
+    {
+        if (snap.driver == &API400A_Driver)  return apiModelInfo[API_MODEL_400A].deviceId;
+        if (snap.driver == &API400E_Driver)  return apiModelInfo[API_MODEL_400E].deviceId;
+        if (snap.driver == &API100A_Driver)  return apiModelInfo[API_MODEL_100A].deviceId;
+        if (snap.driver == &API201A_Driver)  return apiModelInfo[API_MODEL_201A].deviceId;
+        if (snap.driver == &API300EU_Driver) return apiModelInfo[API_MODEL_300EU].deviceId;
+        if (snap.driver == &API300E_Driver)  return apiModelInfo[API_MODEL_300E].deviceId;
+        if (snap.driver == &API200E_Driver)  return apiModelInfo[API_MODEL_200E].deviceId;
+        if (snap.driver == &API200EU_Driver) return apiModelInfo[API_MODEL_200EU].deviceId;
+        if (snap.driver == &API101A_Driver)  return apiModelInfo[API_MODEL_101A].deviceId;
+    }
+
+    return apiModelInfo[apiPortModel[port]].deviceId;
+}
+
 static void Api_ProcessWarnings(
     uint8_t port,
     const uint8_t *data,
@@ -1561,89 +1588,159 @@ static void Api_ProcessWarnings(
 )
 {
     char buf[API_MAX_RESPONSE_SIZE + 1U];
-    uint16_t copyLen;
-    char *start;
-    size_t len;
+    uint16_t position = 0U;
+    uint16_t expectedDeviceId;
     uint32_t mask = 0U;
     char summary[16];
+    bool sawMatchingLine = false;
+    bool hasTmpTag = false;
 
     if ((port >= API_PORT_COUNT) || (data == NULL) || (length == 0U))
     {
         return;
     }
 
-    copyLen = (length > API_MAX_RESPONSE_SIZE) ? API_MAX_RESPONSE_SIZE : length;
-    memcpy(buf, data, copyLen);
-    buf[copyLen] = '\0';
-
-    start = buf;
-    while ((*start == ' ') || (*start == '\t') || (*start == '\r') || (*start == '\n'))
-    {
-        start++;
-    }
-
-    len = strlen(start);
-    while ((len > 0U) &&
-           ((start[len - 1U] == ' ') || (start[len - 1U] == '\t') ||
-            (start[len - 1U] == '\r') || (start[len - 1U] == '\n')))
-    {
-        start[--len] = '\0';
-    }
-
+    expectedDeviceId = Api_GetExpectedDeviceId(port);
     summary[0] = '\0';
 
-    if ((len > 0U) &&
-        !Api_ContainsNoCase(start, "NO WARNINGS") &&
-        !Api_ContainsNoCase(start, "NONE") &&
-        !((len == 2U) && (Api_ToUpperAscii(start[0]) == 'O') && (Api_ToUpperAscii(start[1]) == 'K')))
+    while (position < length)
     {
-        bool hasTmpTag = false;
+        uint16_t lineStart;
+        uint16_t lineEnd;
+        uint16_t lineLen;
+        uint16_t copyLen;
+        ApiToken_t tokens[API_MAX_TOKENS];
+        uint8_t tokenCount;
+        char *start;
+        size_t len;
 
-        if (Api_ContainsNoCase(start, "SAMPLE FLOW"))
+        while ((position < length) &&
+               ((data[position] == (uint8_t)'\r') ||
+                (data[position] == (uint8_t)'\n')))
         {
-            mask |= (1UL << 0);
-            Api_AppendSummaryTag(summary, sizeof(summary), "FLW");
+            position++;
         }
-        if (Api_ContainsNoCase(start, "PHOTO REF"))
+
+        if (position >= length)
         {
-            mask |= (1UL << 1);
-            Api_AppendSummaryTag(summary, sizeof(summary), "REF");
+            break;
         }
-        if (Api_ContainsNoCase(start, "SAMPLE PRESS"))
+
+        lineStart = position;
+        while ((position < length) &&
+               (data[position] != (uint8_t)'\r') &&
+               (data[position] != (uint8_t)'\n'))
         {
-            mask |= (1UL << 2);
-            Api_AppendSummaryTag(summary, sizeof(summary), "PRS");
+            position++;
         }
-        if (Api_ContainsNoCase(start, "SAMPLE TEMP"))
+        lineEnd = position;
+
+        tokenCount = Api_Tokenize(
+            data,
+            lineStart,
+            lineEnd,
+            tokens,
+            (uint8_t)API_MAX_TOKENS
+        );
+
+        /*
+         * En respuestas estandar ("W <stamp> <id> <msg>"), filtrar por
+         * expectedDeviceId para ignorar tramas de otros nodos en RS-485.
+         */
+        if ((tokenCount >= 3U) &&
+            Api_TokenEquals(data, tokens[0].start, tokens[0].length, "w"))
         {
-            mask |= (1UL << 3);
-            Api_AppendSummaryTag(summary, sizeof(summary), "TMP");
-            hasTmpTag = true;
-        }
-        if (Api_ContainsNoCase(start, "O3 GEN") || Api_ContainsNoCase(start, "LAMP"))
-        {
-            mask |= (1UL << 4);
-            Api_AppendSummaryTag(summary, sizeof(summary), "LMP");
-        }
-        if (Api_ContainsNoCase(start, "TEMP"))
-        {
-            mask |= (1UL << 5);
-            if (!hasTmpTag)
+            uint16_t receivedId = 0U;
+
+            if (Api_TokenToUnsigned(data, &tokens[2], &receivedId) &&
+                (receivedId != expectedDeviceId))
             {
+                continue;
+            }
+        }
+
+        lineLen = (uint16_t)(lineEnd - lineStart);
+        copyLen = (lineLen > API_MAX_RESPONSE_SIZE) ? API_MAX_RESPONSE_SIZE : lineLen;
+        memcpy(buf, &data[lineStart], copyLen);
+        buf[copyLen] = '\0';
+
+        start = buf;
+        while ((*start == ' ') || (*start == '\t'))
+        {
+            start++;
+        }
+
+        len = strlen(start);
+        while ((len > 0U) &&
+               ((start[len - 1U] == ' ') || (start[len - 1U] == '\t')))
+        {
+            start[--len] = '\0';
+        }
+
+        if (len == 0U)
+        {
+            continue;
+        }
+
+        sawMatchingLine = true;
+
+        if (!Api_ContainsNoCase(start, "NO WARNINGS") &&
+            !Api_ContainsNoCase(start, "NONE") &&
+            !((len == 2U) && (Api_ToUpperAscii(start[0]) == 'O') && (Api_ToUpperAscii(start[1]) == 'K')))
+        {
+            if (Api_ContainsNoCase(start, "SAMPLE FLOW") && ((mask & (1UL << 0)) == 0U))
+            {
+                mask |= (1UL << 0);
+                Api_AppendSummaryTag(summary, sizeof(summary), "FLW");
+            }
+            if (Api_ContainsNoCase(start, "PHOTO REF") && ((mask & (1UL << 1)) == 0U))
+            {
+                mask |= (1UL << 1);
+                Api_AppendSummaryTag(summary, sizeof(summary), "REF");
+            }
+            if (Api_ContainsNoCase(start, "SAMPLE PRESS") && ((mask & (1UL << 2)) == 0U))
+            {
+                mask |= (1UL << 2);
+                Api_AppendSummaryTag(summary, sizeof(summary), "PRS");
+            }
+            if (Api_ContainsNoCase(start, "SAMPLE TEMP") && ((mask & (1UL << 3)) == 0U))
+            {
+                mask |= (1UL << 3);
                 Api_AppendSummaryTag(summary, sizeof(summary), "TMP");
+                hasTmpTag = true;
             }
-        }
-
-        if (mask == 0U)
-        {
-            const char *msg = start;
-            if (((msg[0] == 'W') || (msg[0] == 'w')) && (msg[1] == ' '))
+            if ((Api_ContainsNoCase(start, "O3 GEN") || Api_ContainsNoCase(start, "LAMP")) &&
+                ((mask & (1UL << 4)) == 0U))
             {
-                msg += 2;
+                mask |= (1UL << 4);
+                Api_AppendSummaryTag(summary, sizeof(summary), "LMP");
             }
-            mask = (1UL << 31);
-            (void)snprintf(summary, sizeof(summary), "%.15s", msg);
+            if (Api_ContainsNoCase(start, "TEMP") && ((mask & (1UL << 5)) == 0U))
+            {
+                mask |= (1UL << 5);
+                if (!hasTmpTag)
+                {
+                    Api_AppendSummaryTag(summary, sizeof(summary), "TMP");
+                    hasTmpTag = true;
+                }
+            }
+
+            if (mask == 0U)
+            {
+                const char *msg = start;
+                if (((msg[0] == 'W') || (msg[0] == 'w')) && (msg[1] == ' '))
+                {
+                    msg += 2;
+                }
+                mask = (1UL << 31);
+                (void)snprintf(summary, sizeof(summary), "%.15s", msg);
+            }
         }
+    }
+
+    if (!sawMatchingLine)
+    {
+        return;
     }
 
     AlarmManager_ReportCommOk(port);
@@ -1797,7 +1894,6 @@ static const uint8_t *Api_GetTxData(
     int      prefixLen;
 
     if ((port >= API_PORT_COUNT) ||
-        (!apiPortCustomIdSet[port]) ||
         (command == NULL) ||
         (command->txData == NULL) ||
         (command->txLength == 0U) ||
@@ -1808,11 +1904,23 @@ static const uint8_t *Api_GetTxData(
 
     if (command->txData[0] == (uint8_t)'W')
     {
-        int wLen = snprintf(
+        PortStatusSnapshot_t snap;
+        bool isRs485 = PortManager_GetPortSnapshot((PortIndex_t)port, &snap) &&
+                       (snap.transportMode == PORT_MODE_RS485_GPIO_DE);
+        uint16_t deviceId;
+        int wLen;
+
+        if (!apiPortCustomIdSet[port] && !isRs485)
+        {
+            return NULL;
+        }
+
+        deviceId = Api_GetExpectedDeviceId(port);
+        wLen = snprintf(
             (char *)apiPortTxBuffer[port],
             API_TX_BUFFER_SIZE,
             "W %u\r",
-            (unsigned int)apiPortDeviceId[port]
+            (unsigned int)deviceId
         );
         if ((wLen <= 0) || ((size_t)wLen >= API_TX_BUFFER_SIZE))
         {
@@ -1822,7 +1930,9 @@ static const uint8_t *Api_GetTxData(
         return apiPortTxBuffer[port];
     }
 
-    if ((command->txData[0] != (uint8_t)'T') || (command->txLength < 7U))
+    if (!apiPortCustomIdSet[port] ||
+        (command->txData[0] != (uint8_t)'T') ||
+        (command->txLength < 7U))
     {
         return NULL;
     }

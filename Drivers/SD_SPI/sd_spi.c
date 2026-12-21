@@ -4,6 +4,7 @@
 
 extern SPI_HandleTypeDef hspi1;
 extern volatile uint8_t sd_dma_done;
+static volatile uint8_t s_sdDmaError = 0U;
 
 #define SD_TIMEOUT            1000U
 #define SD_WAIT_READY_TIMEOUT  250U
@@ -127,6 +128,15 @@ static SD_Status_t SD_WaitToken(uint8_t expectedToken)
     return SD_OK;
 }
 
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi == &hspi1)
+    {
+        s_sdDmaError = 1U;
+        sd_dma_done = 1U;
+    }
+}
+
 static SD_Status_t SD_WaitDMA(void)
 {
     uint32_t tick = HAL_GetTick();
@@ -137,6 +147,12 @@ static SD_Status_t SD_WaitDMA(void)
             (void)HAL_SPI_Abort(&hspi1);
             return SD_DMA_TIMEOUT;
         }
+    }
+    if (s_sdDmaError != 0U)
+    {
+        s_sdDmaError = 0U;
+        (void)HAL_SPI_Abort(&hspi1);
+        return SD_DMA_ERROR;
     }
     return SD_OK;
 }
@@ -211,6 +227,11 @@ SD_Status_t SD_ReadOCR(uint32_t *ocr)
 {
     uint8_t response;
     uint8_t data[4];
+
+    if (ocr == NULL)
+    {
+        return SD_INVALID_PARAM;
+    }
 
     SD_CS_LOW();
     response = SD_SendCommand(58, 0, 0x01);
@@ -327,6 +348,11 @@ SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer)
     uint8_t response;
     SD_Status_t status;
 
+    if (buffer == NULL)
+    {
+        return SD_INVALID_PARAM;
+    }
+
     SD_CS_LOW();
     response = SD_SendCommand(17, block, 0x01);
     if (response != 0x00)
@@ -344,9 +370,11 @@ SD_Status_t SD_ReadBlock(uint32_t block, uint8_t *buffer)
     }
 
     sd_dma_done = 0;
+    s_sdDmaError = 0U;
 
     if (HAL_SPI_TransmitReceive_DMA(&hspi1, (uint8_t *)dummy_tx_buffer, buffer, 512) != HAL_OK)
     {
+        (void)HAL_SPI_Abort(&hspi1);
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
         return SD_DMA_ERROR;
@@ -375,6 +403,11 @@ SD_Status_t SD_WriteBlock(uint32_t block, const uint8_t *buffer)
     uint8_t dataResponse;
     SD_Status_t status;
 
+    if (buffer == NULL)
+    {
+        return SD_INVALID_PARAM;
+    }
+
     SD_CS_LOW();
     response = SD_SendCommand(24, block, 0x01);
     if (response != 0x00)
@@ -388,9 +421,11 @@ SD_Status_t SD_WriteBlock(uint32_t block, const uint8_t *buffer)
     SPI_TxRx(0xFE);
 
     sd_dma_done = 0;
+    s_sdDmaError = 0U;
 
     if (HAL_SPI_TransmitReceive_DMA(&hspi1, (uint8_t *)buffer, dummy_rx_buffer, 512) != HAL_OK)
     {
+        (void)HAL_SPI_Abort(&hspi1);
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
         return SD_DMA_ERROR;

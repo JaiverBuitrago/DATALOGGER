@@ -155,7 +155,7 @@ static bool DataSecurity_EnsureHeader(const DataSecurity_CsvRow_t *row)
 
     status = Storage_FileSize(row->filename, &fileSize);
 
-    if ((status != STORAGE_OK) || (fileSize == 0U))
+    if ((status == STORAGE_NOT_FOUND) || ((status == STORAGE_OK) && (fileSize == 0U)))
     {
         /* Fichero nuevo (o vacío): crear con cabecera. */
         status = Storage_WriteFile(row->filename, row->header,
@@ -165,6 +165,10 @@ static bool DataSecurity_EnsureHeader(const DataSecurity_CsvRow_t *row)
         {
             return false;
         }
+    }
+    else if (status != STORAGE_OK)
+    {
+        return false;
     }
 
     DataSecurity_CacheHeader(row->filename);
@@ -553,9 +557,8 @@ void DataSecurity_Process(bool flushAll)
 /* =========================================================
  * EnqueueCsv: llamado por los drivers para añadir una fila.
  *
- * Si la cola está llena, activa la alarma, fuerza el cierre de
- * promedios parciales de todos los drivers y descarta la fila
- * entrante (main detectará la cola llena y pasará a PAUSE).
+ * Si la cola está llena, activa la alarma y descarta la fila
+ * entrante (main/AppCore detectará la cola llena y pasará a PAUSE).
  * ------------------------------------------------------- */
 
 bool DataSecurity_EnqueueCsv(const char *filename, const char *header,
@@ -577,7 +580,6 @@ bool DataSecurity_EnqueueCsv(const char *filename, const char *header,
         printf("[SECURITY] Queue full (%u rows) -> forcing PAUSE\r\n",
                (unsigned int)DATA_SECURITY_QUEUE_CAPACITY);
 
-        DataSecurity_ForceFlushAllDrivers();
         return false; /* se descarta la fila entrante; el resto se conserva */
     }
 
@@ -612,8 +614,16 @@ bool DataSecurity_EnqueueCsv(const char *filename, const char *header,
 
 void DataSecurity_ForceFlushAllDrivers(void)
 {
+    static bool s_inForceFlush = false;
     uint8_t i;
     uint8_t j;
+
+    if (s_inForceFlush)
+    {
+        return;
+    }
+
+    s_inForceFlush = true;
 
     for (i = 0U; i < driverRefCount; i++)
     {
@@ -648,6 +658,8 @@ void DataSecurity_ForceFlushAllDrivers(void)
 
     printf("[SECURITY] ForceFlushAllDrivers called for %u drivers\r\n",
            (unsigned int)driverRefCount);
+
+    s_inForceFlush = false;
 }
 
 /* =========================================================
