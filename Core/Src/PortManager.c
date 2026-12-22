@@ -1111,13 +1111,13 @@ static void UsbPort_Poll(
 
     if (UsbTransport_ConsumeLinkError())
     {
-        if ((port->state == PORT_WAIT_RX) || port->txActive)
+        if (port->state != PORT_OFF)
         {
             port->txActive = false;
             port->rxError  = true;
             port->state    = PORT_ERROR;
-            return;
         }
+        return;
     }
 
     if (port->txActive)
@@ -1259,13 +1259,13 @@ static void EthPort_Poll(
 
     if (EthTransport_ConsumeLinkError())
     {
-        if ((port->state == PORT_WAIT_RX) || port->txActive)
+        if (port->state != PORT_OFF)
         {
             port->txActive = false;
             port->rxError  = true;
             port->state    = PORT_ERROR;
-            return;
         }
+        return;
     }
 
     if (port->txActive)

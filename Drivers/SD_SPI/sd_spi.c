@@ -204,7 +204,18 @@ SD_Status_t SD_Init(void)
     tick = HAL_GetTick();
     do
     {
-        SD_SendCommand(55, 0x00000000, 0x01);
+        uint8_t cmd55Resp = SD_SendCommand(55, 0x00000000, 0x01);
+        if (cmd55Resp > 0x01U)
+        {
+            if ((HAL_GetTick() - tick) > SD_TIMEOUT)
+            {
+                SD_CS_HIGH();
+                SPI_TxRx(0xFF);
+                return SD_ACMD41_TIMEOUT;
+            }
+            response = cmd55Resp;
+            continue;
+        }
         response = SD_SendCommand(41, 0x40000000, 0x01);
         if ((HAL_GetTick() - tick) > SD_TIMEOUT)
         {
@@ -239,7 +250,7 @@ SD_Status_t SD_ReadOCR(uint32_t *ocr)
     {
         SD_CS_HIGH();
         SPI_TxRx(0xFF);
-        return SD_CMD17_ERROR;
+        return SD_CMD58_ERROR;
     }
 
     for (uint8_t i = 0; i < 4; i++)

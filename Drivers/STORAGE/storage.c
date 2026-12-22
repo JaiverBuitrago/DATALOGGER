@@ -115,12 +115,13 @@ bool Storage_GetCsvTimestamp(char *destination, size_t destinationSize)
 
 Storage_Status_t Storage_Init(void)
 {
-    if (SD_Init() != SD_OK)
+    FRESULT res = f_mount(&fs, "", 1);
+    if (res == FR_NOT_READY)
     {
         return STORAGE_SD_ERROR;
     }
 
-    if (f_mount(&fs, "", 1) != FR_OK)
+    if (res != FR_OK)
     {
         return STORAGE_MOUNT_ERROR;
     }
@@ -142,12 +143,13 @@ Storage_Status_t Storage_Remount(void)
     (void)f_mount(NULL, "", 0);
     disk_deinitialize(0U);
 
-    if (SD_Init() != SD_OK)
+    FRESULT res = f_mount(&fs, "", 1);
+    if (res == FR_NOT_READY)
     {
         return STORAGE_SD_ERROR;
     }
 
-    if (f_mount(&fs, "", 1) != FR_OK)
+    if (res != FR_OK)
     {
         return STORAGE_MOUNT_ERROR;
     }

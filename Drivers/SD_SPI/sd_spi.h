@@ -32,6 +32,9 @@ typedef enum
     /* CSD */
     SD_CMD9_ERROR,
 
+    /* OCR */
+    SD_CMD58_ERROR,
+
     /* Parámetros */
     SD_INVALID_PARAM
 

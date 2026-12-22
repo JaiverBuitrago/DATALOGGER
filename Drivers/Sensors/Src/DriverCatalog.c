@@ -326,7 +326,12 @@ bool DriverCatalog_IsCompatible(
             return (entry->caps & (DRV_CAP_RS485_SINGLE | DRV_CAP_RS485_MULTIDROP)) != 0U;
 
         case PORT_MODE_RS485_RX_ONLY:
-            return (entry->caps & DRV_CAP_RS485_SINGLE) != 0U;
+            if ((port == PORT_485_2) || (port == PORT_485_3))
+            {
+                return false;
+            }
+            return (entry->caps & (DRV_CAP_RS485_SINGLE | DRV_CAP_STREAMING)) ==
+                   (DRV_CAP_RS485_SINGLE | DRV_CAP_STREAMING);
 
         case PORT_MODE_USB_CDC:
             return (entry->caps & DRV_CAP_USB_CDC) != 0U;

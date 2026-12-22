@@ -157,7 +157,7 @@ bool ConfigNvm_Save(const AppConfig_t *cfg)
         nextSeq      = recB.seq + 1U;
     }
 
-    ConfigNvmRecord_t rec __attribute__((aligned(4)));
+    ConfigNvmRecord_t rec __attribute__((aligned(16)));
     memset(&rec, 0, sizeof(rec));
     rec.magic   = CONFIG_NVM_MAGIC;
     rec.version = CONFIG_NVM_VERSION;

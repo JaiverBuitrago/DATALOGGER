@@ -245,11 +245,13 @@ static ApiAccumulator_t apiAccumulators[API_PORT_COUNT];
 static ApiModelId_t apiPortModel[API_PORT_COUNT];
 static bool apiPortActive[API_PORT_COUNT];
 
-#define API_TX_BUFFER_SIZE  24U
+#define API_TX_BUFFER_SIZE          24U
+#define API_WARNING_MISS_THRESHOLD   2U
 
 static bool     apiPortCustomIdSet[API_PORT_COUNT];
 static uint16_t apiPortDeviceId[API_PORT_COUNT];
 static uint8_t  apiPortTxBuffer[API_PORT_COUNT][API_TX_BUFFER_SIZE];
+static uint8_t  apiPortWarningMissCount[API_PORT_COUNT];
 
 
 /* =========================================================
@@ -1740,6 +1742,7 @@ static void Api_ProcessWarnings(
         return;
     }
 
+    apiPortWarningMissCount[port] = 0U;
     AlarmManager_ReportCommOk(port);
     AlarmManager_ReportSensorStatus(port, mask, mask, summary);
 }
@@ -1981,7 +1984,15 @@ static void Api_OnCommandError(
 
     if ((port < API_PORT_COUNT) && (commandIndex == 1U))
     {
-        AlarmManager_ReportSensorStatus(port, 0U, 0U, "");
+        if (apiPortWarningMissCount[port] < UINT8_MAX)
+        {
+            apiPortWarningMissCount[port]++;
+        }
+
+        if (apiPortWarningMissCount[port] >= API_WARNING_MISS_THRESHOLD)
+        {
+            AlarmManager_ReportSensorStatus(port, 0U, 0U, "");
+        }
     }
 }
 
@@ -2160,6 +2171,8 @@ void APIDriver_Init(void)
     memset(apiPortDeviceId, 0, sizeof(apiPortDeviceId));
 
     memset(apiPortTxBuffer, 0, sizeof(apiPortTxBuffer));
+
+    memset(apiPortWarningMissCount, 0, sizeof(apiPortWarningMissCount));
 
     memset(&apiDiagnostics, 0, sizeof(apiDiagnostics));
 }

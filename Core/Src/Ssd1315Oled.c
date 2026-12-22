@@ -15,10 +15,11 @@
 
 #define SSD1315_PROBE_TIMEOUT_MS  5U
 #define SSD1315_I2C_TIMEOUT_MS    10U
-#define SSD1315_MAX_RUNTIME_ERRS  3U
-#define SSD1315_REPROBE_PERIOD_MS 5000U
+#define SSD1315_MAX_RUNTIME_ERRS    3U
+#define SSD1315_REPROBE_PERIOD_MS   5000U
+#define SSD1315_I2C_RECOVER_PERIOD_MS 5000U
 
-#define SSD1315_FB_SIZE           (SSD1315_WIDTH * SSD1315_PAGES)
+#define SSD1315_FB_SIZE             (SSD1315_WIDTH * SSD1315_PAGES)
 
 /* =========================================================
  * Estado estático del driver (cero asignación dinámica)
@@ -30,6 +31,8 @@ static bool s_present = false;
 static uint8_t s_errCount = 0U;
 static uint8_t s_dirtyPages = 0U;
 static uint32_t s_lastReprobeTick = 0U;
+static uint32_t s_lastRecoverTick = 0U;
+static bool s_recoverAttempted = false;
 
 static uint8_t s_fb[SSD1315_FB_SIZE];
 
@@ -139,6 +142,36 @@ static const uint8_t s_font5x7[95][5] = {
  * Helpers internos
  * ========================================================= */
 
+static bool Ssd1315_TryRecoverI2c(void)
+{
+    if (s_hi2c == NULL)
+    {
+        return false;
+    }
+
+    /* Rate-limit recovery on the I2C1 bus shared with DS3231. */
+    uint32_t now = HAL_GetTick();
+    if (s_recoverAttempted && ((now - s_lastRecoverTick) < SSD1315_I2C_RECOVER_PERIOD_MS))
+    {
+        return false;
+    }
+
+    s_recoverAttempted = true;
+    s_lastRecoverTick = now;
+
+    (void)HAL_I2C_DeInit(s_hi2c);
+    if (HAL_I2C_Init(s_hi2c) != HAL_OK)
+    {
+        printf("[OLED] I2C1 recover failed\r\n");
+        return false;
+    }
+    (void)HAL_I2CEx_ConfigAnalogFilter(s_hi2c, I2C_ANALOGFILTER_ENABLE);
+    (void)HAL_I2CEx_ConfigDigitalFilter(s_hi2c, 0U);
+
+    printf("[OLED] I2C1 recovered\r\n");
+    return (HAL_I2C_GetState(s_hi2c) == HAL_I2C_STATE_READY);
+}
+
 static bool Ssd1315_ProbeAddress(uint16_t *outAddr)
 {
     static const uint16_t candidates[2] = {
@@ -153,7 +186,10 @@ static bool Ssd1315_ProbeAddress(uint16_t *outAddr)
 
     if (HAL_I2C_GetState(s_hi2c) != HAL_I2C_STATE_READY)
     {
-        return false;
+        if (!Ssd1315_TryRecoverI2c())
+        {
+            return false;
+        }
     }
 
     for (uint8_t i = 0U; i < 2U; i++)
@@ -256,6 +292,8 @@ bool Ssd1315_Init(I2C_HandleTypeDef *hi2c)
     s_errCount = 0U;
     s_dirtyPages = 0U;
     s_lastReprobeTick = HAL_GetTick();
+    s_lastRecoverTick = 0U;
+    s_recoverAttempted = false;
     memset(s_fb, 0, sizeof(s_fb));
 
     if (!Ssd1315_ProbeAddress(&detectedAddr))
@@ -467,7 +505,10 @@ void Ssd1315_FlushStep(void)
 
     if (HAL_I2C_GetState(s_hi2c) != HAL_I2C_STATE_READY)
     {
-        return;
+        if (!Ssd1315_TryRecoverI2c())
+        {
+            return;
+        }
     }
 
     for (uint8_t page = 0U; page < SSD1315_PAGES; page++)
@@ -487,6 +528,7 @@ void Ssd1315_FlushStep(void)
                     s_present = false;
                     s_lastReprobeTick = HAL_GetTick();
                     printf("[OLED] offline (I2C err x%u)\r\n", (unsigned int)s_errCount);
+                    (void)Ssd1315_TryRecoverI2c();
                 }
             }
             break;

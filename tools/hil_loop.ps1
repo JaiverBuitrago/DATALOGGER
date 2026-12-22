@@ -7,12 +7,26 @@
 
 $ErrorActionPreference = "Stop"
 
-# --- RUTAS RESUELTAS AUTOMÁTICAMENTE PARA STM32CubeIDE 2.1.1 ---
-$IDE_ROOT    = "C:\ST\STM32CubeIDE_2.1.1\STM32CubeIDE"
-$CUBEIDE_EXE = "$IDE_ROOT\stm32cubeidec.exe"
-$PROGRAMMER  = (Resolve-Path "$IDE_ROOT\plugins\com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.*\tools\bin\STM32_Programmer_CLI.exe").Path
-$GDB_SERVER  = (Resolve-Path "$IDE_ROOT\plugins\com.st.stm32cube.ide.mcu.externaltools.stlink-gdb-server.*\tools\bin\ST-LINK_gdbserver.exe").Path
-$GDB_CLIENT  = (Resolve-Path "$IDE_ROOT\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.*\tools\bin\arm-none-eabi-gdb.exe").Path
+function Resolve-NewestPath {
+    param([Parameter(Mandatory)][string]$Pattern)
+    $match = Resolve-Path $Pattern |
+        Sort-Object { [regex]::Replace($_.Path, '\d+', { param($m) $m.Value.PadLeft(10, '0') }) } -Descending |
+        Select-Object -First 1
+    if (-not $match) { throw "No se encontró ruta para: $Pattern" }
+    return $match.Path
+}
+
+# --- RUTAS RESUELTAS AUTOMÁTICAMENTE PARA STM32CubeIDE ---
+$IDE_ROOT = if ($env:STM32CUBEIDE_ROOT) {
+    $rootCandidate = (Resolve-Path $env:STM32CUBEIDE_ROOT).Path
+    if (Test-Path (Join-Path $rootCandidate "stm32cubeidec.exe")) { $rootCandidate } else { (Resolve-Path (Join-Path $rootCandidate "STM32CubeIDE")).Path }
+} else {
+    Resolve-NewestPath "C:\ST\STM32CubeIDE*\STM32CubeIDE"
+}
+$CUBEIDE_EXE = (Resolve-Path (Join-Path $IDE_ROOT "stm32cubeidec.exe")).Path
+$PROGRAMMER  = Resolve-NewestPath "$IDE_ROOT\plugins\com.st.stm32cube.ide.mcu.externaltools.cubeprogrammer.*\tools\bin\STM32_Programmer_CLI.exe"
+$GDB_SERVER  = Resolve-NewestPath "$IDE_ROOT\plugins\com.st.stm32cube.ide.mcu.externaltools.stlink-gdb-server.*\tools\bin\ST-LINK_gdbserver.exe"
+$GDB_CLIENT  = Resolve-NewestPath "$IDE_ROOT\plugins\com.st.stm32cube.ide.mcu.externaltools.gnu-tools-for-stm32.*\tools\bin\arm-none-eabi-gdb.exe"
 
 $WORKSPACE   = "C:\Users\josep\OneDrive\Escritorio\STMWorkSpace"
 $PROJECT_DIR = (Resolve-Path "$PSScriptRoot\..").Path

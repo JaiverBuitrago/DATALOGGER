@@ -48,6 +48,7 @@ volatile bool acquisitionActive = false;
 static bool s_sdSafeToRemove = false;
 static bool s_lastAcquisitionState = false;
 static volatile uint32_t s_lastButtonPressTick = 0U;
+static volatile bool s_userButtonPending = false;
 
 static AppHookFn_t s_initHooks[TOTAL_PORTS];
 static uint8_t s_initHookCount = 0U;
@@ -397,6 +398,7 @@ void AppCore_Init(void)
     acquisitionActive = false;
 #endif
     s_lastAcquisitionState = acquisitionActive;
+    s_userButtonPending = false;
     s_sdSafeToRemove = false;
     UpdateSystemStatusLeds(s_lastAcquisitionState, sdReady);
 }
@@ -408,6 +410,20 @@ void AppCore_Process(void)
     UiButtons_Process();
     OledUi_Process();
     Ssd1315_FlushStep();
+
+    if (s_userButtonPending)
+    {
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        bool userButtonPressed = s_userButtonPending;
+        s_userButtonPending = false;
+        __set_PRIMASK(primask);
+
+        if (userButtonPressed)
+        {
+            acquisitionActive = !acquisitionActive;
+        }
+    }
 
     bool currentAcquisitionState = acquisitionActive;
 
@@ -520,7 +536,7 @@ void AppCore_OnUserButton(void)
     if ((uint32_t)(now - s_lastButtonPressTick) >= BUTTON_DEBOUNCE_MS)
     {
         s_lastButtonPressTick = now;
-        acquisitionActive = !acquisitionActive;
+        s_userButtonPending = true;
     }
 }
 

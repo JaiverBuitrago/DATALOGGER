@@ -1351,28 +1351,37 @@ static void Thermo_ProcessFlags(
                 hexPtr++;
             }
 
-            parsedFlags = strtoul(hexPtr, &endPtr, 16);
-            if ((endPtr != NULL) && (endPtr != hexPtr))
+            if (((*hexPtr >= '0') && (*hexPtr <= '9')) ||
+                ((*hexPtr >= 'a') && (*hexPtr <= 'f')) ||
+                ((*hexPtr >= 'A') && (*hexPtr <= 'F')))
             {
-                uint32_t flags = (uint32_t)parsedFlags;
-                char summary[16];
-
-                if (flags == 0U)
+                parsedFlags = strtoul(hexPtr, &endPtr, 16);
+                if ((endPtr != NULL) && (endPtr != hexPtr) &&
+                    ((*endPtr == '\0') || (*endPtr == ' ') ||
+                     (*endPtr == '\t') || (*endPtr == '\r') || (*endPtr == '\n')))
                 {
-                    summary[0] = '\0';
-                }
-                else
-                {
-                    (void)snprintf(summary, sizeof(summary), "FLG:%08lX", (unsigned long)flags);
-                }
+                    uint32_t flags = (uint32_t)parsedFlags;
+                    char summary[16];
 
-                AlarmManager_ReportCommOk(port);
-                AlarmManager_ReportSensorStatus(port, flags, flags, summary);
-                return;
+                    if (flags == 0U)
+                    {
+                        summary[0] = '\0';
+                    }
+                    else
+                    {
+                        (void)snprintf(summary, sizeof(summary), "FLG:%08lX", (unsigned long)flags);
+                    }
+
+                    AlarmManager_ReportCommOk(port);
+                    AlarmManager_ReportSensorStatus(port, flags, flags, summary);
+                    return;
+                }
             }
         }
         p++;
     }
+
+    thermoDiagnostics.invalidResponseCount++;
 }
 
 
@@ -1457,25 +1466,26 @@ static const uint8_t thermo49i_flags_tx[] =
  * Descriptores de comandos
  * ========================================================= */
 
-#define THERMO_COMMAND_CONFIG_PERIOD(txArray, period, callbackFunction) \
-{                                                                       \
-    .txData = (txArray),                                                \
-    .txLength = (uint16_t)sizeof(txArray),                              \
-    .periodMs = (period),                                               \
-    .timeoutMs = THERMO_COMMAND_TIMEOUT_MS,                             \
-    .maxResponseSize = THERMO_MAX_RESPONSE_SIZE,                        \
-    .ProcessResponse = (callbackFunction),                              \
-    .rxMode = SENSOR_RX_IDLE,                                           \
-    .responseLength = 0U,                                               \
-    .terminator = 0U,                                                   \
-    .idleTimeoutMs = 0U                                                 \
+#define THERMO_COMMAND_CONFIG_PERIOD(txArray, period, callbackFunction, ignoreAlarm) \
+{                                                                                    \
+    .txData = (txArray),                                                             \
+    .txLength = (uint16_t)sizeof(txArray),                                           \
+    .periodMs = (period),                                                            \
+    .timeoutMs = THERMO_COMMAND_TIMEOUT_MS,                                          \
+    .maxResponseSize = THERMO_MAX_RESPONSE_SIZE,                                     \
+    .ProcessResponse = (callbackFunction),                                           \
+    .rxMode = SENSOR_RX_IDLE,                                                        \
+    .responseLength = 0U,                                                            \
+    .terminator = 0U,                                                                \
+    .idleTimeoutMs = 0U,                                                             \
+    .ignoreCommAlarm = (ignoreAlarm)                                                 \
 }
 
 #define THERMO_COMMAND_CONFIG(txArray, callbackFunction) \
-    THERMO_COMMAND_CONFIG_PERIOD(txArray, THERMO_COMMAND_PERIOD_MS, callbackFunction)
+    THERMO_COMMAND_CONFIG_PERIOD(txArray, THERMO_COMMAND_PERIOD_MS, callbackFunction, 0U)
 
 #define THERMO_FLAGS_COMMAND_CONFIG(txArray) \
-    THERMO_COMMAND_CONFIG_PERIOD(txArray, THERMO_FLAGS_PERIOD_MS, Thermo_ProcessFlags)
+    THERMO_COMMAND_CONFIG_PERIOD(txArray, THERMO_FLAGS_PERIOD_MS, Thermo_ProcessFlags, 1U)
 
 /* Thermo 43C */
 static const SensorCommand_t thermo43c_commands[] =

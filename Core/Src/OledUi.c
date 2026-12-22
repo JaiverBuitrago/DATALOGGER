@@ -1007,9 +1007,57 @@ static void OledUi_BuildRtcEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U
     }
 }
 
+static bool OledUi_BytesEqual(const uint8_t *a, const uint8_t *b, uint8_t len)
+{
+    for (uint8_t i = 0U; i < len; i++)
+    {
+        if (a[i] != b[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool OledUi_PortConfigEqual(const AppPortConfig_t *a, const AppPortConfig_t *b)
+{
+    return (a->active == b->active) &&
+           (a->driverId == b->driverId) &&
+           (a->nodeId == b->nodeId) &&
+           (a->useCustomNodeId == b->useCustomNodeId) &&
+           (a->transportMode == b->transportMode) &&
+           (a->ethEndpoint.remotePort == b->ethEndpoint.remotePort) &&
+           (a->ethEndpoint.localPort == b->ethEndpoint.localPort) &&
+           OledUi_BytesEqual(a->ethEndpoint.remoteIp,
+                             b->ethEndpoint.remoteIp,
+                             (uint8_t)sizeof(a->ethEndpoint.remoteIp));
+}
+
 static bool OledUi_HasUnsavedChanges(void)
 {
-    return (memcmp(&s_editCfg, AppConfig_Get(), sizeof(AppConfig_t)) != 0);
+    const AppConfig_t *cur = AppConfig_Get();
+    if (cur == NULL)
+    {
+        return false;
+    }
+
+    for (uint8_t i = 0U; i < (uint8_t)TOTAL_PORTS; i++)
+    {
+        if (!OledUi_PortConfigEqual(&s_editCfg.ports[i], &cur->ports[i]))
+        {
+            return true;
+        }
+    }
+
+    if (!OledUi_BytesEqual(s_editCfg.ethNet.ip, cur->ethNet.ip, (uint8_t)sizeof(cur->ethNet.ip)) ||
+        !OledUi_BytesEqual(s_editCfg.ethNet.netmask, cur->ethNet.netmask, (uint8_t)sizeof(cur->ethNet.netmask)) ||
+        !OledUi_BytesEqual(s_editCfg.ethNet.gateway, cur->ethNet.gateway, (uint8_t)sizeof(cur->ethNet.gateway)) ||
+        !OledUi_BytesEqual(s_editCfg.ethNet.mac, cur->ethNet.mac, (uint8_t)sizeof(cur->ethNet.mac)))
+    {
+        return true;
+    }
+
+    return false;
 }
 
 static void OledUi_RequestExitToHome(void)

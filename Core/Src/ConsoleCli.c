@@ -442,6 +442,12 @@ static void Cli_ExecuteLine(char *line)
         tok = strtok_r(NULL, " \t", &savePtr);
     }
 
+    if (tok != NULL)
+    {
+        printf("[CLI] ERR too many arguments (max %u)\r\n", (unsigned int)CLI_MAX_ARGS);
+        return;
+    }
+
     if (argc == 0)
     {
         return;

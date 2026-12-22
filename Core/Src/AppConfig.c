@@ -6,9 +6,35 @@
 
 static AppConfig_t s_appConfig;
 
+static bool AppConfig_IsValid(const AppConfig_t *cfg)
+{
+    if (cfg == NULL)
+    {
+        return false;
+    }
+
+    for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+    {
+        const AppPortConfig_t *pc = &cfg->ports[i];
+
+        if ((uint32_t)pc->driverId >= (uint32_t)DRIVER_ID_COUNT)
+        {
+            return false;
+        }
+
+        if ((pc->active || (pc->driverId != DRIVER_ID_NONE)) &&
+            !DriverCatalog_IsCompatible(pc->driverId, (PortIndex_t)i, pc->transportMode))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 void AppConfig_Init(void)
 {
-    if (!ConfigNvm_Load(&s_appConfig))
+    if (!ConfigNvm_Load(&s_appConfig) || !AppConfig_IsValid(&s_appConfig))
     {
         AppConfig_LoadDefaults();
     }

@@ -2,6 +2,7 @@
 #include "main.h"
 #include "lan8742.h"
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 /* ============================================================================
@@ -141,6 +142,7 @@ static uint32_t   s_tcpBackoffTick    = 0U;
 static uint32_t   s_tcpBackoffMs      = ETH_TCP_BACKOFF_MIN_MS;
 static uint8_t    s_tcpRetries        = 0U;
 static bool       s_tcpUnacked        = false;
+static bool       s_tcpAckPending     = false;
 static uint16_t   s_tcpUnackedLen     = 0U;
 static uint32_t   s_tcpRetransmitTick = 0U;
 
@@ -338,6 +340,22 @@ void HAL_ETH_RxAllocateCallback(uint8_t **buff)
     *buff = NULL;
 }
 
+static void Eth_ReleaseRxBuf(uint8_t *buf)
+{
+    if (buf == NULL)
+    {
+        return;
+    }
+    for (uint8_t idx = 0U; idx < ETH_RX_POOL_COUNT; idx++)
+    {
+        if (buf == s_ethRxPool[idx])
+        {
+            s_ethRxPoolUsed[idx] = false;
+            break;
+        }
+    }
+}
+
 void HAL_ETH_RxLinkCallback(void **pStart, void **pEnd, uint8_t *buff, uint16_t Length)
 {
     if (*pStart == NULL)
@@ -354,6 +372,10 @@ void HAL_ETH_RxLinkCallback(void **pStart, void **pEnd, uint8_t *buff, uint16_t 
         s_rxPktChain.count++;
         s_rxPktChain.totalLen = (uint16_t)(s_rxPktChain.totalLen + Length);
     }
+    else
+    {
+        Eth_ReleaseRxBuf(buff);
+    }
 }
 
 static void Eth_ReleaseRxChain(EthRxChain_t *chain)
@@ -364,15 +386,7 @@ static void Eth_ReleaseRxChain(EthRxChain_t *chain)
     }
     for (uint8_t i = 0U; i < chain->count; i++)
     {
-        uint8_t *buf = chain->bufs[i];
-        for (uint8_t idx = 0U; idx < ETH_RX_POOL_COUNT; idx++)
-        {
-            if (buf == s_ethRxPool[idx])
-            {
-                s_ethRxPoolUsed[idx] = false;
-                break;
-            }
-        }
+        Eth_ReleaseRxBuf(chain->bufs[i]);
     }
     chain->count    = 0U;
     chain->totalLen = 0U;
@@ -694,6 +708,7 @@ static void Tcp_ResetToClosed(bool setError)
     }
     s_tcpState      = TCP_STATE_CLOSED;
     s_tcpUnacked    = false;
+    s_tcpAckPending = false;
     s_tcpUnackedLen = 0U;
     s_tcpRetries    = 0U;
     s_tcpBackoffTick = HAL_GetTick();
@@ -838,7 +853,14 @@ static void Tcp_HandleRx(const uint8_t *srcIp, const uint8_t *tcp, uint16_t tcpL
 
         if (needAck)
         {
-            (void)Tcp_SendSegment(TCP_FLAG_ACK, NULL, 0U);
+            if (Tcp_SendSegment(TCP_FLAG_ACK, NULL, 0U))
+            {
+                s_tcpAckPending = false;
+            }
+            else
+            {
+                s_tcpAckPending = true;
+            }
         }
         return;
     }
@@ -939,6 +961,7 @@ static void Tcp_StepStateMachine(void)
                 {
                     s_txQueued          = false;
                     s_tcpUnacked        = true;
+                    s_tcpAckPending     = false;
                     s_tcpUnackedLen     = s_txPayloadLen;
                     s_tcpRetries        = 0U;
                     s_tcpRetransmitTick = now;
@@ -955,8 +978,18 @@ static void Tcp_StepStateMachine(void)
                 else
                 {
                     s_tcpRetransmitTick = now;
-                    (void)Tcp_SendSegment((uint8_t)(TCP_FLAG_PSH | TCP_FLAG_ACK),
-                                          s_ethTxPayload, s_tcpUnackedLen);
+                    if (Tcp_SendSegment((uint8_t)(TCP_FLAG_PSH | TCP_FLAG_ACK),
+                                        s_ethTxPayload, s_tcpUnackedLen))
+                    {
+                        s_tcpAckPending = false;
+                    }
+                }
+            }
+            else if (s_tcpAckPending && !s_dmaTxInFlight)
+            {
+                if (Tcp_SendSegment(TCP_FLAG_ACK, NULL, 0U))
+                {
+                    s_tcpAckPending = false;
                 }
             }
             break;
@@ -1183,6 +1216,7 @@ bool EthTransport_Init(void)
     s_txError       = false;
     s_tcpState      = TCP_STATE_CLOSED;
     s_tcpUnacked    = false;
+    s_tcpAckPending = false;
 
     s_lanIoCtx.Init     = Phy_IoInit;
     s_lanIoCtx.DeInit   = Phy_IoDeInit;
@@ -1278,6 +1312,8 @@ void EthTransport_Process(void)
             if (HAL_ETH_DeInit(&heth) == HAL_OK)
             {
                 memset(s_ethRxPoolUsed, 0, sizeof(s_ethRxPoolUsed));
+                s_rxPktChain.count    = 0U;
+                s_rxPktChain.totalLen = 0U;
                 if (s_netConfigured)
                 {
                     heth.Init.MACAddr = s_net.mac;
@@ -1315,9 +1351,17 @@ void EthTransport_Process(void)
     while (HAL_ETH_ReadData(&heth, &pAppBuff) == HAL_OK)
     {
         EthRxChain_t *chain = (EthRxChain_t *)pAppBuff;
-        if ((chain != NULL) && (chain->count == 1U))
+        if (chain != NULL)
         {
-            Eth_ProcessRxFrame(chain->bufs[0], chain->lens[0]);
+            if (chain->count == 1U)
+            {
+                Eth_ProcessRxFrame(chain->bufs[0], chain->lens[0]);
+            }
+            else if (chain->count > 1U)
+            {
+                printf("[ETH] Dropped multi-desc RX frame (count=%u len=%u)\r\n",
+                       (unsigned)chain->count, (unsigned)chain->totalLen);
+            }
         }
         Eth_ReleaseRxChain(chain);
         pAppBuff = NULL;
@@ -1445,6 +1489,7 @@ void EthTransport_Abort(void)
 
     s_tcpState      = TCP_STATE_CLOSED;
     s_tcpUnacked    = false;
+    s_tcpAckPending = false;
     s_tcpUnackedLen = 0U;
     s_tcpRetries    = 0U;
     s_txBusy        = false;

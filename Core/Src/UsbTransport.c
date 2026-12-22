@@ -253,6 +253,9 @@ static UINT UsbTransport_HostChangeCallback(ULONG event,
                 s_cdcAcm = cdcAcm;
                 s_connected = true;
                 s_receptionActive = false;
+                s_rxHead = 0U;
+                s_rxTail = 0U;
+                s_rxOverflow = false;
 
                 if (s_hasLineConfig)
                 {
@@ -270,6 +273,9 @@ static UINT UsbTransport_HostChangeCallback(ULONG event,
             s_cdcAcm = UX_NULL;
             s_connected = false;
             s_receptionActive = false;
+            s_rxHead = 0U;
+            s_rxTail = 0U;
+            s_rxOverflow = false;
             s_lineCodingState = USB_LINE_CODING_IDLE;
 
             if (s_txPending)

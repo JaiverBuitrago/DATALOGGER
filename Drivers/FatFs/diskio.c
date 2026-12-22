@@ -39,6 +39,11 @@ DSTATUS disk_initialize(BYTE pdrv)
     {
         case DEV_MMC:
 
+            if ((Stat & STA_NOINIT) == 0U)
+            {
+                return Stat;
+            }
+
             if (SD_Init() == SD_OK)
             {
                 Stat &= ~STA_NOINIT;
@@ -79,7 +84,10 @@ DRESULT disk_read(
     {
         case DEV_MMC:
 
-            if (count == 0)
+            if (Stat & STA_NOINIT)
+                return RES_NOTRDY;
+
+            if ((buff == NULL) || (count == 0U))
                 return RES_PARERR;
 
             while (count--)
@@ -117,7 +125,10 @@ DRESULT disk_write(
     {
         case DEV_MMC:
 
-            if (count == 0)
+            if (Stat & STA_NOINIT)
+                return RES_NOTRDY;
+
+            if ((buff == NULL) || (count == 0U))
                 return RES_PARERR;
 
             while (count--)
@@ -154,6 +165,9 @@ DRESULT disk_ioctl(
     {
         case DEV_MMC:
 
+            if (Stat & STA_NOINIT)
+                return RES_NOTRDY;
+
             switch (cmd)
             {
                 case CTRL_SYNC:
@@ -162,6 +176,11 @@ DRESULT disk_ioctl(
                 case GET_SECTOR_COUNT:
                 {
                     uint32_t sectorCount = 0U;
+
+                    if (buff == NULL)
+                    {
+                        return RES_PARERR;
+                    }
 
                     if (SD_GetSectorCount(&sectorCount) != SD_OK)
                     {
@@ -173,10 +192,20 @@ DRESULT disk_ioctl(
                 }
 
                 case GET_SECTOR_SIZE:
+                    if (buff == NULL)
+                    {
+                        return RES_PARERR;
+                    }
+
                     *(WORD *)buff = 512;
                     return RES_OK;
 
                 case GET_BLOCK_SIZE:
+                    if (buff == NULL)
+                    {
+                        return RES_PARERR;
+                    }
+
                     *(DWORD *)buff = 1;
                     return RES_OK;
 

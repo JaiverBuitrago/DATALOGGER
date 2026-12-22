@@ -95,6 +95,7 @@ static bool     storageRetryPending = false;
 static uint32_t storageLastAttemptTick = 0U;
 static uint32_t storageLastPresenceTick = 0U;
 static uint8_t  storageRetryCount = 0U;
+static bool         queueHigh = false;
 
 /* =========================================================
  * Gestión de la caché de cabeceras
@@ -199,6 +200,7 @@ void DataSecurity_Init(void)
     storageLastAttemptTick = 0U;
     storageLastPresenceTick = 0U;
     storageRetryCount = 0U;
+    queueHigh = false;
 
     printf("[SECURITY] Init: CSV queue capacity=%u rows, batch=%u\r\n",
            (unsigned int)DATA_SECURITY_QUEUE_CAPACITY,
@@ -324,6 +326,7 @@ void DataSecurity_Process(bool flushAll)
         {
             if (sdWasPresentLastCheck)
             {
+                storageLastAttemptTick = now;
                 printf("[SECURITY] SD removed (pending=%u rows in RAM)\r\n",
                        (unsigned int)dataSecurityQueue.count);
             }
@@ -331,7 +334,6 @@ void DataSecurity_Process(bool flushAll)
             sdWasPresentLastCheck = false;
             storageAlarmActive = true;
             storageRetryPending = true;
-            storageLastAttemptTick = now;
             DataSecurity_InvalidateHeaderCache();
             return;
         }
@@ -388,9 +390,7 @@ void DataSecurity_Process(bool flushAll)
      *    Al terminar, se compacta el anillo para eliminar los huecos
      *    dejados por los slots consumidos (también los intercalados).
      * ----------------------------------------------------- */
-    bool stopDrain = false;
-
-    while (!stopDrain && (drainedRows < maxRowsPerCall))
+    while (drainedRows < maxRowsPerCall)
     {
         uint16_t targetIdx = 0U;
         uint16_t targetRow = 0U;   /* offset dentro de la ventana */
@@ -484,12 +484,13 @@ void DataSecurity_Process(bool flushAll)
         }
 
         /* c) Una sola apertura/escritura/cierre para todo el lote. */
-        if (Storage_AppendFile(row->filename, batchBuf, (UINT)batchLen)
-                != STORAGE_OK)
+        Storage_Status_t appendStatus =
+            Storage_AppendFile(row->filename, batchBuf, (UINT)batchLen);
+        if (appendStatus != STORAGE_OK)
         {
             DataSecurity_RaiseStorageAlarm("write err",
                                            row->filename,
-                                           (int)STORAGE_WRITE_ERROR);
+                                           (int)appendStatus);
             break; /* no se marca ningún slot: las filas siguen pendientes */
         }
 
@@ -719,19 +720,19 @@ bool DataSecurity_IsQueueEmpty(void)
 
 bool DataSecurity_IsQueueHigh(void)
 {
-    static bool high = false;
+
     const uint16_t setLvl = (uint16_t)((DATA_SECURITY_QUEUE_CAPACITY * 3U) / 4U);
     const uint16_t clrLvl = (uint16_t)(DATA_SECURITY_QUEUE_CAPACITY / 2U);
 
     if (dataSecurityQueue.count >= setLvl)
     {
-        high = true;
+        queueHigh = true;
     }
     else if (dataSecurityQueue.count <= clrLvl)
     {
-        high = false;
+        queueHigh = false;
     }
-    return high;
+    return queueHigh;
 }
 
 bool DataSecurity_IsQueueFull(void)
@@ -751,7 +752,8 @@ DataSecurity_Status_t DataSecurity_GetStatus(void)
     stat.running = dataSecurityRunning;
     stat.sd_ready = sdWasPresentLastCheck;
     stat.sd_safe_to_remove =
-        (dataSecurityQueue.count == 0U); /* seguro si la cola está vacía */
+        (!dataSecurityRunning &&
+         (dataSecurityQueue.count == 0U)); /* seguro en pausa y con la cola vacía */
     stat.storage_alarm = storageAlarmActive;
     stat.active_port_count = driverRefCount;
 
