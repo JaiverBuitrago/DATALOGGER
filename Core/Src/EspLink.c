@@ -80,7 +80,13 @@ static HAL_StatusTypeDef EspLink_StartCmdRx(void)
         return st;
     }
 
-    EspLink_SetReady(1U);
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if (s_state == ESP_LINK_TXRX_ACTIVE)
+    {
+        EspLink_SetReady(1U);
+    }
+    __set_PRIMASK(primask);
     return HAL_OK;
 }
 
@@ -126,7 +132,13 @@ static void EspLink_ArmResponseTx(const EspFrameHdr_t *rspHdr,
         return;
     }
 
-    EspLink_SetReady(1U);
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if ((s_state == ESP_LINK_ARMED_RSP) && (s_rspDoneFlag == 0U))
+    {
+        EspLink_SetReady(1U);
+    }
+    __set_PRIMASK(primask);
 }
 
 static void EspLink_HandleRxDone(void)
@@ -404,12 +416,23 @@ void EspLink_Process(void)
             break;
 
         case ESP_LINK_TXRX_ACTIVE:
-            if ((HAL_GetTick() - s_xferStartTick) > ESP_LINK_TIMEOUT_MS)
+        {
+            uint8_t timedOut = 0U;
+            uint32_t primask = __get_PRIMASK();
+            __disable_irq();
+            if ((s_state == ESP_LINK_TXRX_ACTIVE) &&
+                ((HAL_GetTick() - s_xferStartTick) > ESP_LINK_TIMEOUT_MS))
             {
                 s_timeoutPending = 1U;
+                timedOut = 1U;
+            }
+            __set_PRIMASK(primask);
+            if (timedOut != 0U)
+            {
                 EspLink_RecoverError(1U);
             }
             break;
+        }
 
         case ESP_LINK_RX_DONE:
             EspLink_HandleRxDone();
@@ -419,16 +442,32 @@ void EspLink_Process(void)
             break;
 
         case ESP_LINK_ARMED_RSP:
+        {
+            uint8_t done = 0U;
+            uint8_t timedOut = 0U;
+            uint32_t primask = __get_PRIMASK();
+            __disable_irq();
             if (s_rspDoneFlag != 0U)
+            {
+                done = 1U;
+            }
+            else if ((s_state == ESP_LINK_ARMED_RSP) &&
+                     ((HAL_GetTick() - s_xferStartTick) > ESP_LINK_TIMEOUT_MS))
+            {
+                s_timeoutPending = 1U;
+                timedOut = 1U;
+            }
+            __set_PRIMASK(primask);
+            if (done != 0U)
             {
                 EspLink_EnterIdle();
             }
-            else if ((HAL_GetTick() - s_xferStartTick) > ESP_LINK_TIMEOUT_MS)
+            else if (timedOut != 0U)
             {
-                s_timeoutPending = 1U;
                 EspLink_RecoverError(1U);
             }
             break;
+        }
 
         case ESP_LINK_ERROR_RECOVER:
             EspLink_RecoverError(s_timeoutPending);
