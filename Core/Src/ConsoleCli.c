@@ -718,7 +718,7 @@ static void Cli_CmdEspLink(int argc, char *argv[])
     }
     else if (Cli_StrCaseEq(argv[1], "selftest"))
     {
-        uint8_t frame[ESP_FRAME_SIZE];
+        static uint8_t frame[ESP_FRAME_SIZE];
         uint8_t decPayload[4];
         const uint8_t pingPayload[4] = { 0x11U, 0x22U, 0x33U, 0x44U };
         EspFrameHdr_t txHdr;

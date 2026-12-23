@@ -5,10 +5,10 @@
 
 /* Peripheral handles (declared extern in Core/Inc/main.h) */
 SPI_HandleTypeDef hspi4;
-DMA_HandleTypeDef handle_GPDMA2_Channel0;
-DMA_HandleTypeDef handle_GPDMA2_Channel1;
+DMA_HandleTypeDef handle_GPDMA2_Channel6;
+DMA_HandleTypeDef handle_GPDMA2_Channel7;
 
-/* Static 4-byte aligned DMA buffers (768 B total, zero heap) */
+/* Static 4-byte aligned DMA buffers (3072 B total, zero heap) */
 static uint8_t s_rxFrame[ESP_FRAME_SIZE] __attribute__((aligned(4)));
 static uint8_t s_txFrame[ESP_FRAME_SIZE] __attribute__((aligned(4)));
 static uint8_t s_pendingTx[ESP_FRAME_SIZE] __attribute__((aligned(4)));
@@ -300,52 +300,52 @@ void EspLink_Init(void)
     GPIO_InitStruct.Alternate = GPIO_AF5_SPI4;
     HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
-    /* GPDMA2_Channel0: SPI4_RX (PERIPH_TO_MEMORY, byte-width, normal) */
-    handle_GPDMA2_Channel0.Instance = GPDMA2_Channel0;
-    handle_GPDMA2_Channel0.Init.Request = GPDMA2_REQUEST_SPI4_RX;
-    handle_GPDMA2_Channel0.Init.BlkHWRequest = DMA_BREQ_SINGLE_BURST;
-    handle_GPDMA2_Channel0.Init.Direction = DMA_PERIPH_TO_MEMORY;
-    handle_GPDMA2_Channel0.Init.SrcInc = DMA_SINC_FIXED;
-    handle_GPDMA2_Channel0.Init.DestInc = DMA_DINC_INCREMENTED;
-    handle_GPDMA2_Channel0.Init.SrcDataWidth = DMA_SRC_DATAWIDTH_BYTE;
-    handle_GPDMA2_Channel0.Init.DestDataWidth = DMA_DEST_DATAWIDTH_BYTE;
-    handle_GPDMA2_Channel0.Init.Priority = DMA_LOW_PRIORITY_LOW_WEIGHT;
-    handle_GPDMA2_Channel0.Init.SrcBurstLength = 1;
-    handle_GPDMA2_Channel0.Init.DestBurstLength = 1;
-    handle_GPDMA2_Channel0.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT0;
-    handle_GPDMA2_Channel0.Init.TransferEventMode = DMA_TCEM_BLOCK_TRANSFER;
-    handle_GPDMA2_Channel0.Init.Mode = DMA_NORMAL;
-    if (HAL_DMA_Init(&handle_GPDMA2_Channel0) != HAL_OK)
+    /* GPDMA2_Channel6: SPI4_RX (PERIPH_TO_MEMORY, byte-width, normal) */
+    handle_GPDMA2_Channel6.Instance = GPDMA2_Channel6;
+    handle_GPDMA2_Channel6.Init.Request = GPDMA2_REQUEST_SPI4_RX;
+    handle_GPDMA2_Channel6.Init.BlkHWRequest = DMA_BREQ_SINGLE_BURST;
+    handle_GPDMA2_Channel6.Init.Direction = DMA_PERIPH_TO_MEMORY;
+    handle_GPDMA2_Channel6.Init.SrcInc = DMA_SINC_FIXED;
+    handle_GPDMA2_Channel6.Init.DestInc = DMA_DINC_INCREMENTED;
+    handle_GPDMA2_Channel6.Init.SrcDataWidth = DMA_SRC_DATAWIDTH_BYTE;
+    handle_GPDMA2_Channel6.Init.DestDataWidth = DMA_DEST_DATAWIDTH_BYTE;
+    handle_GPDMA2_Channel6.Init.Priority = DMA_LOW_PRIORITY_LOW_WEIGHT;
+    handle_GPDMA2_Channel6.Init.SrcBurstLength = 1;
+    handle_GPDMA2_Channel6.Init.DestBurstLength = 4;
+    handle_GPDMA2_Channel6.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT0;
+    handle_GPDMA2_Channel6.Init.TransferEventMode = DMA_TCEM_BLOCK_TRANSFER;
+    handle_GPDMA2_Channel6.Init.Mode = DMA_NORMAL;
+    if (HAL_DMA_Init(&handle_GPDMA2_Channel6) != HAL_OK)
     {
         Error_Handler();
     }
-    __HAL_LINKDMA(&hspi4, hdmarx, handle_GPDMA2_Channel0);
-    if (HAL_DMA_ConfigChannelAttributes(&handle_GPDMA2_Channel0, DMA_CHANNEL_NPRIV) != HAL_OK)
+    __HAL_LINKDMA(&hspi4, hdmarx, handle_GPDMA2_Channel6);
+    if (HAL_DMA_ConfigChannelAttributes(&handle_GPDMA2_Channel6, DMA_CHANNEL_NPRIV) != HAL_OK)
     {
         Error_Handler();
     }
 
-    /* GPDMA2_Channel1: SPI4_TX (MEMORY_TO_PERIPH, byte-width, normal) */
-    handle_GPDMA2_Channel1.Instance = GPDMA2_Channel1;
-    handle_GPDMA2_Channel1.Init.Request = GPDMA2_REQUEST_SPI4_TX;
-    handle_GPDMA2_Channel1.Init.BlkHWRequest = DMA_BREQ_SINGLE_BURST;
-    handle_GPDMA2_Channel1.Init.Direction = DMA_MEMORY_TO_PERIPH;
-    handle_GPDMA2_Channel1.Init.SrcInc = DMA_SINC_INCREMENTED;
-    handle_GPDMA2_Channel1.Init.DestInc = DMA_DINC_FIXED;
-    handle_GPDMA2_Channel1.Init.SrcDataWidth = DMA_SRC_DATAWIDTH_BYTE;
-    handle_GPDMA2_Channel1.Init.DestDataWidth = DMA_DEST_DATAWIDTH_BYTE;
-    handle_GPDMA2_Channel1.Init.Priority = DMA_LOW_PRIORITY_LOW_WEIGHT;
-    handle_GPDMA2_Channel1.Init.SrcBurstLength = 1;
-    handle_GPDMA2_Channel1.Init.DestBurstLength = 1;
-    handle_GPDMA2_Channel1.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT0;
-    handle_GPDMA2_Channel1.Init.TransferEventMode = DMA_TCEM_BLOCK_TRANSFER;
-    handle_GPDMA2_Channel1.Init.Mode = DMA_NORMAL;
-    if (HAL_DMA_Init(&handle_GPDMA2_Channel1) != HAL_OK)
+    /* GPDMA2_Channel7: SPI4_TX (MEMORY_TO_PERIPH, byte-width, normal) */
+    handle_GPDMA2_Channel7.Instance = GPDMA2_Channel7;
+    handle_GPDMA2_Channel7.Init.Request = GPDMA2_REQUEST_SPI4_TX;
+    handle_GPDMA2_Channel7.Init.BlkHWRequest = DMA_BREQ_SINGLE_BURST;
+    handle_GPDMA2_Channel7.Init.Direction = DMA_MEMORY_TO_PERIPH;
+    handle_GPDMA2_Channel7.Init.SrcInc = DMA_SINC_INCREMENTED;
+    handle_GPDMA2_Channel7.Init.DestInc = DMA_DINC_FIXED;
+    handle_GPDMA2_Channel7.Init.SrcDataWidth = DMA_SRC_DATAWIDTH_BYTE;
+    handle_GPDMA2_Channel7.Init.DestDataWidth = DMA_DEST_DATAWIDTH_BYTE;
+    handle_GPDMA2_Channel7.Init.Priority = DMA_LOW_PRIORITY_LOW_WEIGHT;
+    handle_GPDMA2_Channel7.Init.SrcBurstLength = 4;
+    handle_GPDMA2_Channel7.Init.DestBurstLength = 1;
+    handle_GPDMA2_Channel7.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT0;
+    handle_GPDMA2_Channel7.Init.TransferEventMode = DMA_TCEM_BLOCK_TRANSFER;
+    handle_GPDMA2_Channel7.Init.Mode = DMA_NORMAL;
+    if (HAL_DMA_Init(&handle_GPDMA2_Channel7) != HAL_OK)
     {
         Error_Handler();
     }
-    __HAL_LINKDMA(&hspi4, hdmatx, handle_GPDMA2_Channel1);
-    if (HAL_DMA_ConfigChannelAttributes(&handle_GPDMA2_Channel1, DMA_CHANNEL_NPRIV) != HAL_OK)
+    __HAL_LINKDMA(&hspi4, hdmatx, handle_GPDMA2_Channel7);
+    if (HAL_DMA_ConfigChannelAttributes(&handle_GPDMA2_Channel7, DMA_CHANNEL_NPRIV) != HAL_OK)
     {
         Error_Handler();
     }
@@ -378,11 +378,11 @@ void EspLink_Init(void)
     }
 
     /* NVIC configuration: DMA/SPI higher priority than EXTI10 */
-    HAL_NVIC_SetPriority(GPDMA2_Channel0_IRQn, 1, 0);
-    HAL_NVIC_EnableIRQ(GPDMA2_Channel0_IRQn);
+    HAL_NVIC_SetPriority(GPDMA2_Channel6_IRQn, 1, 0);
+    HAL_NVIC_EnableIRQ(GPDMA2_Channel6_IRQn);
 
-    HAL_NVIC_SetPriority(GPDMA2_Channel1_IRQn, 1, 0);
-    HAL_NVIC_EnableIRQ(GPDMA2_Channel1_IRQn);
+    HAL_NVIC_SetPriority(GPDMA2_Channel7_IRQn, 1, 0);
+    HAL_NVIC_EnableIRQ(GPDMA2_Channel7_IRQn);
 
     HAL_NVIC_SetPriority(SPI4_IRQn, 1, 0);
     HAL_NVIC_EnableIRQ(SPI4_IRQn);

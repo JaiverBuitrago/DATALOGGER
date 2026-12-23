@@ -18,9 +18,9 @@ extern "C" {
 /* Fixed DMA-friendly SPI frame size (matches STM32 Core/Inc/EspProtocol.h) */
 #define ESP_LINK_FRAME_SIZE         ESP_FRAME_SIZE
 
-/* Default SPI clock: 4 MHz (override to 8 MHz via -DESP_LINK_SPI_HZ=8000000) */
+/* Default SPI clock: 8 MHz (override via -DESP_LINK_SPI_HZ=4000000 if needed) */
 #ifndef ESP_LINK_SPI_HZ
-#define ESP_LINK_SPI_HZ             (4000000)
+#define ESP_LINK_SPI_HZ             (8000000)
 #endif
 
 /* Handshake timeouts and timing guards */

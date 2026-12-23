@@ -61,8 +61,8 @@ extern DMA_HandleTypeDef handle_GPDMA1_Channel7;
 extern HCD_HandleTypeDef hhcd_USB_DRD_FS;
 extern ETH_HandleTypeDef heth;
 extern SPI_HandleTypeDef hspi4;
-extern DMA_HandleTypeDef handle_GPDMA2_Channel0;
-extern DMA_HandleTypeDef handle_GPDMA2_Channel1;
+extern DMA_HandleTypeDef handle_GPDMA2_Channel6;
+extern DMA_HandleTypeDef handle_GPDMA2_Channel7;
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/

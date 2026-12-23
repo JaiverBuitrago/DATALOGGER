@@ -3,7 +3,7 @@
 #include <string.h>
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
-#include "esp_heap_caps.h"
+#include "esp_attr.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -15,10 +15,10 @@
 static bool s_initialized = false;
 static spi_device_handle_t s_spi_dev = nullptr;
 
-/* DMA-capable 256-byte internal buffers allocated once in SpiLink_Init() */
-static uint8_t *s_dma_tx_buf = nullptr;
-static uint8_t *s_dma_rx_buf = nullptr;
-static uint8_t *s_dma_nop_buf = nullptr;
+/* Static DMA-capable internal frame buffers (word-aligned, zero heap) */
+WORD_ALIGNED_ATTR DRAM_ATTR static uint8_t s_dma_tx_buf[ESP_LINK_FRAME_SIZE];
+WORD_ALIGNED_ATTR DRAM_ATTR static uint8_t s_dma_rx_buf[ESP_LINK_FRAME_SIZE];
+WORD_ALIGNED_ATTR DRAM_ATTR static uint8_t s_dma_nop_buf[ESP_LINK_FRAME_SIZE];
 
 /* Static FreeRTOS synchronization primitives (no heap churn per transaction) */
 static StaticSemaphore_t s_rdy_sem_buf;
@@ -172,7 +172,7 @@ static bool SpiLink_WaitForFallOrNextRise(uint32_t baseline_fall,
     return true;
 }
 
-static esp_err_t SpiLink_Transfer256(const uint8_t *tx_dma, uint8_t *rx_dma)
+static esp_err_t SpiLink_TransferFrame(const uint8_t *tx_dma, uint8_t *rx_dma)
 {
     spi_transaction_t trans = {};
     trans.length = ESP_LINK_FRAME_SIZE * 8U;
@@ -189,28 +189,7 @@ esp_err_t SpiLink_Init(void)
         return ESP_OK;
     }
 
-    /* Allocate DMA-capable 256-byte buffers once */
-    if (s_dma_tx_buf == nullptr)
-    {
-        s_dma_tx_buf = (uint8_t *)heap_caps_malloc(ESP_LINK_FRAME_SIZE,
-                                                   MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    }
-    if (s_dma_rx_buf == nullptr)
-    {
-        s_dma_rx_buf = (uint8_t *)heap_caps_malloc(ESP_LINK_FRAME_SIZE,
-                                                   MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    }
-    if (s_dma_nop_buf == nullptr)
-    {
-        s_dma_nop_buf = (uint8_t *)heap_caps_malloc(ESP_LINK_FRAME_SIZE,
-                                                    MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-    }
-
-    if ((s_dma_tx_buf == nullptr) || (s_dma_rx_buf == nullptr) || (s_dma_nop_buf == nullptr))
-    {
-        return ESP_ERR_NO_MEM;
-    }
-
+    /* Clear static DMA-capable frame buffers */
     memset(s_dma_tx_buf, 0, ESP_LINK_FRAME_SIZE);
     memset(s_dma_rx_buf, 0, ESP_LINK_FRAME_SIZE);
     memset(s_dma_nop_buf, 0, ESP_LINK_FRAME_SIZE);
@@ -327,8 +306,8 @@ esp_err_t SpiLink_Transact(const uint8_t tx_cmd[ESP_LINK_FRAME_SIZE],
 
     uint32_t cmd_rise_count = rise0 + 1U;
 
-    /* Clock 256-byte CMD frame */
-    esp_err_t err = SpiLink_Transfer256(s_dma_tx_buf, s_dma_rx_buf);
+    /* Clock CMD frame */
+    esp_err_t err = SpiLink_TransferFrame(s_dma_tx_buf, s_dma_rx_buf);
     if (err != ESP_OK)
     {
         SpiLink_DropReqAndRecover();
@@ -365,9 +344,9 @@ esp_err_t SpiLink_Transact(const uint8_t tx_cmd[ESP_LINK_FRAME_SIZE],
         return ESP_ERR_TIMEOUT;
     }
 
-    /* Clock 256-byte RSP frame while transmitting NOP (all zeros) */
+    /* Clock RSP frame while transmitting NOP (all zeros) */
     memset(s_dma_rx_buf, 0, ESP_LINK_FRAME_SIZE);
-    err = SpiLink_Transfer256(s_dma_nop_buf, s_dma_rx_buf);
+    err = SpiLink_TransferFrame(s_dma_nop_buf, s_dma_rx_buf);
 
     /* Drop ESP_REQ LOW and record timestamp for the >= 200 us guard */
     gpio_set_level((gpio_num_t)ESP_PIN_REQ, 0);

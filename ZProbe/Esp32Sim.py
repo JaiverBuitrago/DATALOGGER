@@ -21,11 +21,11 @@ from typing import Dict, Optional, Tuple
 # Wire protocol constants (must match Core/Inc/EspProtocol.h exactly)
 # ---------------------------------------------------------------------------
 
-ESP_FRAME_SIZE = 256
+ESP_FRAME_SIZE = 1024
 ESP_HEADER_SIZE = 10
 ESP_CRC_SIZE = 2
-ESP_MAX_PAYLOAD = ESP_FRAME_SIZE - ESP_HEADER_SIZE - ESP_CRC_SIZE  # 244
-ESP_CRC_COVERED_LEN = ESP_FRAME_SIZE - ESP_CRC_SIZE                # 254
+ESP_MAX_PAYLOAD = ESP_FRAME_SIZE - ESP_HEADER_SIZE - ESP_CRC_SIZE  # 1012
+ESP_CRC_COVERED_LEN = ESP_FRAME_SIZE - ESP_CRC_SIZE                # 1022
 
 ESP_PROTO_MAGIC_0 = 0xA5
 ESP_PROTO_MAGIC_1 = 0x5A
@@ -35,7 +35,7 @@ ESP_PROTO_VERSION = 0x01
 ESP_CRC16_POLY = 0x1021
 ESP_CRC16_INIT = 0xFFFF
 
-# Byte offsets within the fixed 256-byte wire frame
+# Byte offsets within the fixed 1024-byte wire frame
 ESP_OFF_MAGIC_0 = 0
 ESP_OFF_MAGIC_1 = 1
 ESP_OFF_VERSION = 2
@@ -46,7 +46,7 @@ ESP_OFF_STATUS = 6
 ESP_OFF_FLAGS = 7
 ESP_OFF_PAYLOAD_LEN = 8
 ESP_OFF_PAYLOAD = 10
-ESP_OFF_CRC = 254
+ESP_OFF_CRC = ESP_CRC_COVERED_LEN  # 1022
 
 
 class EspFrameType(IntEnum):
@@ -118,7 +118,7 @@ def encode_frame(
     hdr: EspFrameHdr,
     payload: bytes = b"",
 ) -> Tuple[EspStatus, bytes]:
-    """Encode a fixed 256-byte SPI frame with zero-padded payload and LE CRC-16."""
+    """Encode a fixed 1024-byte SPI frame with zero-padded payload and LE CRC-16."""
     if len(payload) > ESP_MAX_PAYLOAD:
         return EspStatus.ERR_LEN, b""
 
@@ -145,7 +145,7 @@ def encode_frame(
 
 
 def decode_frame(raw: bytes) -> Tuple[EspStatus, Optional[EspFrameHdr], bytes]:
-    """Validate and decode a fixed 256-byte SPI frame."""
+    """Validate and decode a fixed 1024-byte SPI frame."""
     if len(raw) != ESP_FRAME_SIZE:
         return EspStatus.ERR_LEN, None, b""
 
@@ -388,11 +388,11 @@ def run_self_test() -> int:
     # 1. Constants sanity check
     check(
         "protocol_constants",
-        ESP_FRAME_SIZE == 256
+        ESP_FRAME_SIZE == 1024
         and ESP_HEADER_SIZE == 10
-        and ESP_MAX_PAYLOAD == 244
+        and ESP_MAX_PAYLOAD == 1012
         and ESP_CRC_SIZE == 2
-        and ESP_CRC_COVERED_LEN == 254,
+        and ESP_CRC_COVERED_LEN == 1022,
     )
 
     # 2. All 13 Command IDs & all 10 Status codes present

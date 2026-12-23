@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 /*
- * Fixed DMA-friendly binary SPI frame layout (256 bytes total):
+ * Fixed DMA-friendly binary SPI frame layout (1024 bytes total):
  *   Offset  Len  Field
  *   0       2    magic[2]    = { 0xA5, 0x5A }
  *   2       1    version     = 0x01
@@ -18,23 +18,23 @@ extern "C" {
  *   5       1    seq         (sequence number, echoed in RSP)
  *   6       1    status      (EspStatus_t)
  *   7       1    flags       (bitfield, reserved = 0x00)
- *   8       2    payloadLen  (uint16_t little-endian, 0..244)
- *   10      244  payload     (bytes 10..253, zero-padded after payloadLen)
- *   254     2    crc16       (CRC-16/CCITT-FALSE little-endian)
+ *   8       2    payloadLen  (uint16_t little-endian, 0..1012)
+ *   10      1012 payload     (bytes 10..1021, zero-padded after payloadLen)
+ *   1022    2    crc16       (CRC-16/CCITT-FALSE little-endian)
  *
  * CRC-16/CCITT-FALSE specification:
  *   Polynomial : 0x1021 (non-reflected)
  *   Init value : 0xFFFF
  *   XorOut     : 0x0000
- *   Covered    : bytes 0..253 (ESP_FRAME_SIZE - ESP_CRC_SIZE = 254 bytes,
+ *   Covered    : bytes 0..1021 (ESP_FRAME_SIZE - ESP_CRC_SIZE = 1022 bytes,
  *                i.e. header + zero-padded payload area)
  */
 
-#define ESP_FRAME_SIZE        (256U)
+#define ESP_FRAME_SIZE        (1024U)
 #define ESP_HEADER_SIZE       (10U)
 #define ESP_CRC_SIZE          (2U)
-#define ESP_MAX_PAYLOAD       (ESP_FRAME_SIZE - ESP_HEADER_SIZE - ESP_CRC_SIZE) /* 244U */
-#define ESP_CRC_COVERED_LEN   (ESP_FRAME_SIZE - ESP_CRC_SIZE)                   /* 254U */
+#define ESP_MAX_PAYLOAD       (ESP_FRAME_SIZE - ESP_HEADER_SIZE - ESP_CRC_SIZE) /* 1012U */
+#define ESP_CRC_COVERED_LEN   (ESP_FRAME_SIZE - ESP_CRC_SIZE)                   /* 1022U */
 
 #define ESP_PROTO_MAGIC_0     (0xA5U)
 #define ESP_PROTO_MAGIC_1     (0x5AU)
@@ -43,7 +43,7 @@ extern "C" {
 #define ESP_CRC16_POLY        (0x1021U)
 #define ESP_CRC16_INIT        (0xFFFFU)
 
-/* Byte offsets within the fixed 256-byte wire frame. */
+/* Byte offsets within the fixed 1024-byte wire frame. */
 #define ESP_OFF_MAGIC_0       (0U)
 #define ESP_OFF_MAGIC_1       (1U)
 #define ESP_OFF_VERSION       (2U)
@@ -54,7 +54,7 @@ extern "C" {
 #define ESP_OFF_FLAGS         (7U)
 #define ESP_OFF_PAYLOAD_LEN   (8U)
 #define ESP_OFF_PAYLOAD       (10U)
-#define ESP_OFF_CRC           (254U)
+#define ESP_OFF_CRC           (ESP_FRAME_SIZE - ESP_CRC_SIZE)
 
 typedef enum
 {
@@ -113,7 +113,7 @@ typedef struct
 uint16_t EspProto_CalcCrc16(const uint8_t *data, size_t len);
 
 /**
- * @brief Encode a fixed 256-byte SPI frame with zero-padded payload and LE CRC-16 trailer.
+ * @brief Encode a fixed 1024-byte SPI frame with zero-padded payload and LE CRC-16 trailer.
  */
 EspStatus_t EspProto_EncodeFrame(uint8_t *outBuf,
                                  size_t outSize,
@@ -121,7 +121,7 @@ EspStatus_t EspProto_EncodeFrame(uint8_t *outBuf,
                                  const uint8_t *payload);
 
 /**
- * @brief Validate and decode a fixed 256-byte SPI frame.
+ * @brief Validate and decode a fixed 1024-byte SPI frame.
  *        If outPayload is NULL and outPayloadCap is 0, only the header is decoded.
  */
 EspStatus_t EspProto_DecodeFrame(const uint8_t *inBuf,

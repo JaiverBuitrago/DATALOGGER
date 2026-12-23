@@ -37,7 +37,7 @@ def test_crc16_vector() -> None:
 
 
 def test_valid_frames_and_padding() -> None:
-    for payload in (b"", b"PING!", bytes(range(sim.ESP_MAX_PAYLOAD))):
+    for payload in (b"", b"PING!", bytes(i & 0xFF for i in range(sim.ESP_MAX_PAYLOAD))):
         hdr = sim.EspFrameHdr(
             type=sim.EspFrameType.CMD,
             cmd_id=sim.EspCmdId.PING,
@@ -48,7 +48,7 @@ def test_valid_frames_and_padding() -> None:
         )
         st, raw = sim.encode_frame(hdr, payload)
         _assert(st == sim.EspStatus.OK, f"encode failed for len={len(payload)}")
-        _assert(len(raw) == sim.ESP_FRAME_SIZE, f"frame size {len(raw)} != 256")
+        _assert(len(raw) == sim.ESP_FRAME_SIZE, f"frame size {len(raw)} != {sim.ESP_FRAME_SIZE}")
         pad_start = sim.ESP_OFF_PAYLOAD + len(payload)
         _assert(
             all(b == 0 for b in raw[pad_start:sim.ESP_OFF_CRC]),
@@ -99,16 +99,19 @@ def test_length_errors() -> None:
     _assert(st == sim.EspStatus.ERR_LEN, f"encode overflow: expected ERR_LEN, got {st}")
 
     _, raw = sim.encode_frame(hdr)
-    for bad_len in (0, 255, 257):
+    for bad_len in (0, sim.ESP_FRAME_SIZE - 1, sim.ESP_FRAME_SIZE + 1):
         sample = raw[:bad_len] if bad_len <= len(raw) else raw + b"\x00"
         dec_st, _, _ = sim.decode_frame(sample)
         _assert(dec_st == sim.EspStatus.ERR_LEN, f"len={bad_len}: expected ERR_LEN, got {dec_st}")
 
-    # Valid CRC but payloadLen > ESP_MAX_PAYLOAD (244)
+    # Valid CRC but payloadLen > ESP_MAX_PAYLOAD (1012)
     bad_plen = bytearray(raw)
     struct.pack_into("<H", bad_plen, sim.ESP_OFF_PAYLOAD_LEN, sim.ESP_MAX_PAYLOAD + 1)
     dec_st, _, _ = sim.decode_frame(_pack_frame_with_crc(bad_plen))
-    _assert(dec_st == sim.EspStatus.ERR_LEN, f"payloadLen=245: expected ERR_LEN, got {dec_st}")
+    _assert(
+        dec_st == sim.EspStatus.ERR_LEN,
+        f"payloadLen={sim.ESP_MAX_PAYLOAD + 1}: expected ERR_LEN, got {dec_st}",
+    )
 
 
 def test_get_status_25b_le() -> None:
@@ -211,10 +214,10 @@ def test_wireless_sync_and_devices_layouts() -> None:
     _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode WIRELESS_SYNC RX failed")
     _assert(dec_hdr.payload_len == 126 and dec_payload == sync_rx, "WIRELESS_SYNC RX mismatch")
 
-    # 0x21U TX (ESP -> MCU): header 4 B + up to 6 entries * 40 B = 244 B max
+    # 0x21U TX (ESP -> MCU): header 4 B + up to 6 entries * 40 B = 244 B (fits within ESP_MAX_PAYLOAD)
     dev_entry_fmt = "<6s4sbB28s"
     _assert(struct.calcsize(dev_entry_fmt) == 40, "WIRELESS_DEV entry must be 40 bytes")
-    _assert(4 + 6 * 40 == sim.ESP_MAX_PAYLOAD, "6 device entries must fit exactly in ESP_MAX_PAYLOAD (244 B)")
+    _assert(4 + 6 * 40 <= sim.ESP_MAX_PAYLOAD, "6 device entries must fit within ESP_MAX_PAYLOAD")
 
     # Clear message (total=0, count=0)
     clr = struct.pack("<BBBB", 0, 0, 0, 0)
@@ -229,7 +232,7 @@ def test_wireless_sync_and_devices_layouts() -> None:
     # Full 6-entry packet
     entry = struct.pack(dev_entry_fmt, b"\xAA\xBB\xCC\xDD\xEE\xFF", bytes([192, 168, 4, 2]), -55, 1, b"STA-EEFF".ljust(28, b"\x00"))
     pkt6 = struct.pack("<BBBB", 0, 6, 0, 6) + (entry * 6)
-    _assert(len(pkt6) == sim.ESP_MAX_PAYLOAD, f"6-entry pkt size {len(pkt6)} != {sim.ESP_MAX_PAYLOAD}")
+    _assert(len(pkt6) <= sim.ESP_MAX_PAYLOAD, f"6-entry pkt size {len(pkt6)} > {sim.ESP_MAX_PAYLOAD}")
     st, raw_pkt6 = sim.encode_frame(
         sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.WIRELESS_DEVICES, seq=0x32),
         pkt6,
@@ -238,13 +241,14 @@ def test_wireless_sync_and_devices_layouts() -> None:
     dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_pkt6)
     _assert(dec_st == sim.EspStatus.OK and dec_payload == pkt6, "decode WIRELESS_DEVICES 6-entry failed")
 
-    # Overflow check: 7 entries (284 B) must fail encode
-    pkt7 = struct.pack("<BBBB", 0, 7, 0, 7) + (entry * 7)
+    # Overflow check: 26 entries (1044 B) exceeds ESP_MAX_PAYLOAD (1012 B) and must fail encode
+    over_entries = (sim.ESP_MAX_PAYLOAD - 4) // 40 + 1
+    pkt_over = struct.pack("<BBBB", 0, over_entries, 0, over_entries) + (entry * over_entries)
     st, _ = sim.encode_frame(
         sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.WIRELESS_DEVICES, seq=0x33),
-        pkt7,
+        pkt_over,
     )
-    _assert(st == sim.EspStatus.ERR_LEN, f"expected ERR_LEN for 7 entries, got {st}")
+    _assert(st == sim.EspStatus.ERR_LEN, f"expected ERR_LEN for {over_entries} entries, got {st}")
 
 
 def main() -> int:

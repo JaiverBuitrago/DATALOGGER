@@ -10,6 +10,7 @@ static EspStatus_t      s_lastMcuStatus = ESP_ST_OK;
 static uint8_t s_txFrame[ESP_FRAME_SIZE];
 static uint8_t s_rxFrame[ESP_FRAME_SIZE];
 static uint8_t s_rxPayload[ESP_MAX_PAYLOAD];
+static uint8_t s_workBuf[ESP_MAX_PAYLOAD];
 
 static uint16_t ReadU16Le(const uint8_t *src)
 {
@@ -230,7 +231,7 @@ EspClientResult_t EspClient_GetStatus(EspStatusPayload_t *out)
 
 EspClientResult_t EspClient_GetAlarms(EspAlarmsPayload_t *out)
 {
-    uint8_t buf[ESP_MAX_PAYLOAD];
+    uint8_t *buf = s_workBuf;
     uint16_t gotLen = 0U;
     uint16_t pos = 6U;
     uint8_t packed;
@@ -242,7 +243,7 @@ EspClientResult_t EspClient_GetAlarms(EspAlarmsPayload_t *out)
     }
 
     (void)memset(out, 0, sizeof(*out));
-    res = Exchange((uint8_t)ESP_CMD_GET_ALARMS, NULL, 0U, buf, sizeof(buf), &gotLen);
+    res = Exchange((uint8_t)ESP_CMD_GET_ALARMS, NULL, 0U, buf, sizeof(s_workBuf), &gotLen);
     if (res != ESP_CLI_OK)
     {
         return res;
@@ -303,7 +304,7 @@ EspClientResult_t EspClient_GetAlarms(EspAlarmsPayload_t *out)
 
 EspClientResult_t EspClient_ListDrivers(EspDriversPayload_t *out)
 {
-    uint8_t buf[ESP_MAX_PAYLOAD];
+    uint8_t *buf = s_workBuf;
     uint16_t gotLen = 0U;
     uint16_t pos = 1U;
     uint8_t packed;
@@ -315,7 +316,7 @@ EspClientResult_t EspClient_ListDrivers(EspDriversPayload_t *out)
     }
 
     (void)memset(out, 0, sizeof(*out));
-    res = Exchange((uint8_t)ESP_CMD_LIST_DRIVERS, NULL, 0U, buf, sizeof(buf), &gotLen);
+    res = Exchange((uint8_t)ESP_CMD_LIST_DRIVERS, NULL, 0U, buf, sizeof(s_workBuf), &gotLen);
     if (res != ESP_CLI_OK)
     {
         return res;
@@ -372,7 +373,7 @@ EspClientResult_t EspClient_ListDrivers(EspDriversPayload_t *out)
 
 EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out)
 {
-    uint8_t buf[ESP_MAX_PAYLOAD];
+    uint8_t *buf = s_workBuf;
     uint16_t gotLen = 0U;
     uint16_t pos = 1U;
     uint8_t totalPorts;
@@ -384,7 +385,7 @@ EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out)
     }
 
     (void)memset(out, 0, sizeof(*out));
-    res = Exchange((uint8_t)ESP_CMD_GET_CONFIG, NULL, 0U, buf, sizeof(buf), &gotLen);
+    res = Exchange((uint8_t)ESP_CMD_GET_CONFIG, NULL, 0U, buf, sizeof(s_workBuf), &gotLen);
     if (res != ESP_CLI_OK)
     {
         return res;
@@ -505,7 +506,7 @@ EspClientResult_t EspClient_PushWirelessDevices(uint8_t kind,
                                                 const EspWirelessDev_t *devs,
                                                 uint8_t total)
 {
-    uint8_t txBuf[ESP_MAX_PAYLOAD];
+    uint8_t *txBuf = s_workBuf;
     uint16_t gotLen = 0U;
     uint8_t offset = 0U;
 

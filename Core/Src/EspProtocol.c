@@ -68,7 +68,7 @@ EspStatus_t EspProto_EncodeFrame(uint8_t *outBuf,
         return ESP_ST_ERR_ARG;
     }
 
-    /* Zero entire frame so bytes [10 + payloadLen .. 253] are deterministically 0x00. */
+    /* Zero entire frame so bytes [10 + payloadLen .. ESP_CRC_COVERED_LEN - 1] are deterministically 0x00. */
     (void)memset(outBuf, 0, ESP_FRAME_SIZE);
 
     outBuf[ESP_OFF_MAGIC_0] = ESP_PROTO_MAGIC_0;

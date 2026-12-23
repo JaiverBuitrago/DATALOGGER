@@ -444,13 +444,13 @@ void SPI4_IRQHandler(void)
   HAL_SPI_IRQHandler(&hspi4);
 }
 
-void GPDMA2_Channel0_IRQHandler(void)
+void GPDMA2_Channel6_IRQHandler(void)
 {
-  HAL_DMA_IRQHandler(&handle_GPDMA2_Channel0);
+  HAL_DMA_IRQHandler(&handle_GPDMA2_Channel6);
 }
 
-void GPDMA2_Channel1_IRQHandler(void)
+void GPDMA2_Channel7_IRQHandler(void)
 {
-  HAL_DMA_IRQHandler(&handle_GPDMA2_Channel1);
+  HAL_DMA_IRQHandler(&handle_GPDMA2_Channel7);
 }
 /* USER CODE END 1 */

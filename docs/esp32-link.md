@@ -69,11 +69,11 @@ All `GPDMA1` channels (`Ch0..Ch7`) are already allocated (`UART4_RX`, `UART5_RX`
 
 | Handle (`Core/Inc/main.h`) | Channel | IRQn | Request | Direction | Width / Mode |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `handle_GPDMA2_Channel0` | `GPDMA2_Channel0` | `90` (`GPDMA2_Channel0_IRQn`) | `GPDMA2_REQUEST_SPI4_RX` | `DMA_PERIPH_TO_MEMORY` | Byte (`SRC=BYTE`, `DEST=BYTE`), `DMA_NORMAL` |
-| `handle_GPDMA2_Channel1` | `GPDMA2_Channel1` | `91` (`GPDMA2_Channel1_IRQn`) | `GPDMA2_REQUEST_SPI4_TX` | `DMA_MEMORY_TO_PERIPH` | Byte (`SRC=BYTE`, `DEST=BYTE`), `DMA_NORMAL` |
+| `handle_GPDMA2_Channel6` | `GPDMA2_Channel6` | `96` (`GPDMA2_Channel6_IRQn`) | `GPDMA2_REQUEST_SPI4_RX` | `DMA_PERIPH_TO_MEMORY` | Byte (`SRC=BYTE`, `DEST=BYTE`), `DMA_NORMAL` |
+| `handle_GPDMA2_Channel7` | `GPDMA2_Channel7` | `97` (`GPDMA2_Channel7_IRQn`) | `GPDMA2_REQUEST_SPI4_TX` | `DMA_MEMORY_TO_PERIPH` | Byte (`SRC=BYTE`, `DEST=BYTE`), `DMA_NORMAL` |
 
 > **Warning — Do NOT copy `SPI1_TX` DMA direction:**
-> `Core/Src/stm32h5xx_hal_msp.c:251` configures `handle_GPDMA1_Channel4` (`GPDMA1_REQUEST_SPI1_TX`) with `DMA_PERIPH_TO_MEMORY` (existing bug in CubeMX-generated MSP). For `SPI4_TX` (`GPDMA2_Channel1`), **always** use `DMA_MEMORY_TO_PERIPH` with `SrcInc = DMA_SINC_INCREMENTED` and `DestInc = DMA_DINC_FIXED`.
+> `Core/Src/stm32h5xx_hal_msp.c:251` configures `handle_GPDMA1_Channel4` (`GPDMA1_REQUEST_SPI1_TX`) with `DMA_PERIPH_TO_MEMORY` (existing bug in CubeMX-generated MSP). For `SPI4_TX` (`GPDMA2_Channel7`), **always** use `DMA_MEMORY_TO_PERIPH` with `SrcInc = DMA_SINC_INCREMENTED` and `DestInc = DMA_DINC_FIXED`.
 
 ## 5. Two-Phase Handshake Timing (`REQ`/`CMD` → `RDY`/`RSP`)
 
@@ -143,4 +143,23 @@ sequenceDiagram
    - [x] Recuperación automática tras `esplink reset` (`COM3`, espera `400 ms`) -> `ping` recuperado (`2.984 ms`), `s_stats` preservado y `state=ARMED_IDLE`.
    - [x] Recuperación automática tras reset hardware por RTS del ESP32-S3 (`COM11`) -> `COM3` permaneció en `ARMED_IDLE`, `ping` (`3.093 ms`) y `selftest` `5/5 PASS`.
    - [x] Desconexión física de `MCU_RDY` (`GPIO9 ↔ PE15`): `ping` devolvió timeout limpio (`FAIL res=ERR_SPI rtt=550.468 ms`, `to_cmd=1`, `tx_err=1`), STM32 incrementó `to=0 -> 1` y `reqIrq=2220 -> 2221` regresando a `state=ARMED_IDLE`. Al reconectar, recuperación inmediata (`ping` `3.080 ms`, `selftest 5/5 PASS` en `3.001–3.094 ms`, `rx=2226 tx=2226 crcErr=0 protoErr=0 spiErr=0 to=1`).
+
+## 8. Métricas Finales Validadas (`US-04`: `1024 B` + `BurstLength=4` + `8 MHz`)
+
+| Parámetro | Valor Validado |
+| :--- | :--- |
+| Frame size (`ESP_FRAME_SIZE`) | `1024 B` (4-byte aligned, `1024 % 4 == 0`) |
+| ESP32-S3 SPI clock (`ESP_LINK_SPI_HZ`) | `8 MHz` (`8000000`, `esp_pins.h` + `platformio.ini`) |
+| STM32 `GPDMA2_Channel6` (`SPI4_RX`) | `SrcBurstLength=1` (periférico), `DestBurstLength=4` (memoria) |
+| STM32 `GPDMA2_Channel7` (`SPI4_TX`) | `SrcBurstLength=4` (memoria), `DestBurstLength=1` (periférico) |
+| STM32 `selftest` (`COM3`) | `PASS fails=0` |
+| ESP32-S3 `selftest` (`COM11`) | `5/5 PASS` (`PING 9.251 ms`, `GET_STATUS 9.391 ms`, `GET_ALARMS 9.301 ms`, `LIST_DRIVERS 9.394 ms`, `GET_CONFIG 9.303 ms`) |
+| ESP32-S3 `stress 500` (`1000 tx`) | `pass=500 fail=0 \| RTT min=9.213 ms max=12.100 ms avg=9.245 ms` |
+| Contadores STM32 (delta en prueba) | `crcErr=0 protoErr=0 spiErr=0 toDelta=0` (`rx=1077->2087`, `tx=1075->2086`, `reqIrq=1168->2179`, `lastSt=0`) |
+| Recuperación tras `esplink reset` | `OK reset state=ARMED_IDLE` → `ping` `9.267 ms` (`ESP_ST_OK`, `HELLO_STM32`) |
+| Memoria STM32H563ZI (`DATALOGGER.elf`) | `text=260240 B`, `data=692 B`, `bss=127408 B` (`dec=388340 B`) |
+| Memoria ESP32-S3 (`huge_app.csv`) | `RAM 22.8% (74604 / 327680 B)`, `Flash 41.6% (1308277 / 3145728 B)` |
+
+> *Nota sobre `to=88` acumulado en el arranque:* El contador `to=88` se acumuló en el intervalo previo mientras ESP32-S3 se compilaba/flasheaba en `COM11`; durante toda la suite de regresión (`selftest` + `stress 500` + `esplink reset` + `ping`), `to` se mantuvo constante en `88` (`0` nuevos timeouts).
+
 
