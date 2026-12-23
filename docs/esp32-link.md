@@ -142,5 +142,5 @@ sequenceDiagram
 5. **Inyección de fallos y recuperación (`esplink reset`, reset MCU y `MCU_RDY`/`MISO`):**
    - [x] Recuperación automática tras `esplink reset` (`COM3`, espera `400 ms`) -> `ping` recuperado (`2.984 ms`), `s_stats` preservado y `state=ARMED_IDLE`.
    - [x] Recuperación automática tras reset hardware por RTS del ESP32-S3 (`COM11`) -> `COM3` permaneció en `ARMED_IDLE`, `ping` (`3.093 ms`) y `selftest` `5/5 PASS`.
-   - [ ] Desconexión física opcional de `MCU_RDY` (`GPIO9 ↔ PE15`) o `MISO` (`GPIO13 ↔ PE13`) -> pendiente de prueba manual por operador cuando se requiera validar `to_cmd`/`to_rsp` en vivo.
+   - [x] Desconexión física de `MCU_RDY` (`GPIO9 ↔ PE15`): `ping` devolvió timeout limpio (`FAIL res=ERR_SPI rtt=550.468 ms`, `to_cmd=1`, `tx_err=1`), STM32 incrementó `to=0 -> 1` y `reqIrq=2220 -> 2221` regresando a `state=ARMED_IDLE`. Al reconectar, recuperación inmediata (`ping` `3.080 ms`, `selftest 5/5 PASS` en `3.001–3.094 ms`, `rx=2226 tx=2226 crcErr=0 protoErr=0 spiErr=0 to=1`).
 
