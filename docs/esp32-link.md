@@ -19,18 +19,35 @@
 | SPI Mode | Mode 0 (`CPOL = 0`, `CPHA = 0`) | Mode 0 (`CPOL = 0`, `CPHA = 0`) |
 | Bus Clock Source | `PCLK2 = 64 MHz` | APB/SPI host clock |
 
-## 3. Pinout Mapping (`GPIOE`)
+## 3. Pinout Mapping (ESP32-S3 DevKitC-1 ↔ NUCLEO-H563ZI `GPIOE`, 3.3 V)
 
-| Signal | STM32 Pin | Macro (`Core/Inc/main.h`) | Mode / AF | Pull / Init State | Direction (MCU) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `ESP_REQ` | `PE10` | `ESP_REQ_Pin` / `ESP_REQ_GPIO_Port` | `IT_RISING` (`EXTI10_IRQn`, IRQ `21`) | Pull-down | Input |
-| `SPI4_NSS` | `PE11` | `SPI4_NSS_Pin` / `SPI4_NSS_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) | Pull-up | Input |
-| `SPI4_SCK` | `PE12` | `SPI4_SCK_Pin` / `SPI4_SCK_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) | No pull | Input |
-| `SPI4_MISO` | `PE13` | `SPI4_MISO_Pin` / `SPI4_MISO_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) | No pull | Output |
-| `SPI4_MOSI` | `PE14` | `SPI4_MOSI_Pin` / `SPI4_MOSI_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) | No pull | Input |
-| `MCU_RDY` | `PE15` | `MCU_RDY_Pin` / `MCU_RDY_GPIO_Port` | `OUTPUT_PP` | Init `LOW` (`GPIO_PIN_RESET`) | Output |
+| Signal | ESP32-S3 Pin | ESP32-S3 Role / Config | Direction | STM32 Pin (`GPIOE`) | Macro (`Core/Inc/main.h`) | STM32 Mode / Pull / Init |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `ESP_REQ` | `GPIO14` | `OUTPUT`, init `LOW` | `->` | `PE10` | `ESP_REQ_Pin` / `ESP_REQ_GPIO_Port` | `IT_RISING` (`EXTI10_IRQn`, IRQ `21`), pull-down |
+| `SPI4_NSS` | `GPIO10` | `FSPICS0`, HW CS active `LOW` | `->` | `PE11` | `SPI4_NSS_Pin` / `SPI4_NSS_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) hard input, pull-up |
+| `SPI4_SCK` | `GPIO12` | `FSPICLK` (`4 MHz` default / `8 MHz` cfg) | `->` | `PE12` | `SPI4_SCK_Pin` / `SPI4_SCK_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) input, no pull |
+| `SPI4_MISO` | `GPIO13` | `FSPIQ` (`MISO`) | `<-` | `PE13` | `SPI4_MISO_Pin` / `SPI4_MISO_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) output, no pull |
+| `SPI4_MOSI` | `GPIO11` | `FSPID` (`MOSI`) | `->` | `PE14` | `SPI4_MOSI_Pin` / `SPI4_MOSI_GPIO_Port` | `AF_PP` (`GPIO_AF5_SPI4`) input, no pull |
+| `MCU_RDY` | `GPIO9` | `INPUT`, pull-down + ISR `ANYEDGE` | `<-` | `PE15` | `MCU_RDY_Pin` / `MCU_RDY_GPIO_Port` | `OUTPUT_PP`, init `LOW` (`GPIO_PIN_RESET`) |
+| `GND` | `GND` | Common 3.3 V logic reference | `<->` | `GND` | — | Low-impedance return (`<= 15 cm`) |
+
+> **ESP32-S3 Native FSPI IOMUX:** `GPIO9..14` map `SPI2_HOST` (`FSPI`) directly through the native FSPI IOMUX (`GPIO10=FSPICS0`, `GPIO11=FSPID`, `GPIO12=FSPICLK`, `GPIO13=FSPIQ`) with `quadwp_io_num = -1` and `quadhd_io_num = -1` (standard 4-wire SPI, freeing `GPIO9` and `GPIO14` as general-purpose handshake lines).
 
 ### Conflict Cross-Check
+
+#### ESP32-S3 DevKitC-1 (`GPIO9..14`)
+
+Verified against ESP32-S3 datasheet pin constraints — **zero conflicts** with reserved or strapping pins (avoided GPIOs):
+
+- **Strapping pins (`GPIO0`, `GPIO3`, `GPIO45`, `GPIO46`):** Avoided.
+- **Octal/Quad SPI Flash & PSRAM (`GPIO26..37`):** Avoided.
+- **Native USB-OTG / USB-Serial-JTAG (`GPIO19`, `GPIO20`):** Avoided.
+- **UART0 console (`GPIO43`, `GPIO44`):** Avoided.
+- **JTAG (`GPIO39..42`):** Avoided.
+- **32.768 kHz XTAL (`GPIO15`, `GPIO16`):** Avoided.
+- **Onboard RGB LED (`GPIO38` / `GPIO48`, board-revision dependent):** Avoided.
+
+#### STM32H563ZI (`PE10..PE15`)
 
 Verified against `Core/Inc/main.h`, `Core/Src/stm32h5xx_hal_msp.c`, and `Core/Inc/UiButtons.h` — **zero conflicts** found on `PE10..PE15` or `EXTI10_IRQn`:
 
@@ -84,7 +101,41 @@ sequenceDiagram
 ## 6. Electrical Checklist
 
 - [ ] **Logic levels:** Both STM32H563ZI (`VDD = 3.3 V`) and ESP32-S3 operate at `3.3 V` CMOS logic — direct connection without level shifters; verify no `5 V` tolerant assumptions on ESP32-S3 pins.
-- [ ] **Common ground:** Connect a low-impedance `GND` reference between Nucleo-H563ZI and ESP32-S3 (short ground return alongside SPI wires).
-- [ ] **UM3115 header check:** Confirm `PE10..PE15` on the Nucleo-H563ZI CN7/CN9/CN10 headers (per UM3115) are not bridged to conflicting solder bridges or onboard peripherals.
+- [ ] **Common ground (`<= 15 cm`):** Connect a low-impedance `GND` reference between Nucleo-H563ZI and ESP32-S3 DevKitC-1 (`<= 15 cm` short ground return alongside the SPI wires).
+- [ ] **UM3115 header check:** Before powering/wiring, verify `PE10..PE15` positions on the Nucleo-H563ZI `CN7`/`CN9`/`CN10` Morpho/Arduino headers against ST **UM3115** (and confirm no conflicting solder bridges or onboard peripherals).
 - [ ] **Signal integrity (4–8 MHz):** Keep jumper wires short (`<= 15 cm`), twist or run `SCK` next to `GND`, and avoid routing next to switching/relay/RS-485 driver lines.
 - [ ] **Idle states:** External/internal pull-up on `SPI4_NSS` (`PE11`), pull-down on `ESP_REQ` (`PE10`), and `MCU_RDY` (`PE15`) initialized `LOW` before enabling SPI transactions to prevent spurious triggers at boot.
+
+## 7. Checklist de Validación HIL End-to-End (`ESP32-S3 COM11 ↔ STM32 COM3`)
+
+> **Estado en banco:** El procedimiento y los comandos de esta sección quedan listos para ejecución física en banco una vez confirmado el cableado punto a punto entre ambas placas.
+
+1. **Pre-check eléctrico y cableado físico:**
+   - [ ] Verificar con la placa desenergizada el mapeo `ESP32-S3 GPIO9..14 + GND ↔ NUCLEO-H563ZI PE10..PE15 + GND` a `3.3 V` CMOS (sin adaptar niveles a `5 V`).
+   - [ ] Contrastar `PE10..PE15` en los conectores `CN7`/`CN9`/`CN10` contra ST **UM3115** (sin puentes o periféricos en conflicto).
+   - [ ] Confirmar referencia común `GND <= 15 cm` junto al haz SPI (`SCK`, `MOSI`, `MISO`, `NSS`).
+
+2. **Compilación, carga y monitor en ESP32-S3 (`COM11`):**
+   - [ ] Flashear el firmware de `esp32_link` en `COM11`:
+     ```powershell
+     C:\Users\josep\AppData\Local\Programs\Python\Python311\Scripts\pio.exe run -d esp32_link -e esp32s3 -t upload
+     ```
+   - [ ] Abrir el monitor serie de ESP32-S3 (`COM11`, `115200` baud):
+     ```powershell
+     C:\Users\josep\AppData\Local\Programs\Python\Python311\Scripts\pio.exe device monitor -d esp32_link -b 115200
+     ```
+
+3. **Verificación de estado inicial en STM32 (`COM3`):**
+   - [ ] En la CLI de la Nucleo-H563ZI (`COM3`, `115200 8N1`), ejecutar `esplink status`.
+   - [ ] Confirmar `state=ARMED_IDLE` (si es necesario limpiar estadísticas previas antes de la corrida, ejecutar `esplink reset`).
+
+4. **Pruebas funcionales (`selftest` y `stress 100`):**
+   - [ ] En ESP32-S3 (`COM11`), ejecutar `selftest` -> verificar 100% `PASS`.
+   - [ ] En ESP32-S3 (`COM11`), ejecutar `stress 100` -> verificar `pass=100 fail=0` (100% pass rate en los 100 ciclos `PING + GET_STATUS`).
+   - [ ] En STM32 (`COM3`), ejecutar `esplink status` -> confirmar `state=ARMED_IDLE`, incremento consistente de `rx`/`tx` y cero errores (`crcErr=0`, `protoErr=0`, `spiErr=0`, `to=0`).
+
+5. **Inyección de fallos y recuperación (`MCU_RDY` / `MISO`):**
+   - [ ] Desconectar físicamente `MCU_RDY` (`GPIO9 ↔ PE15`) o `MISO` (`GPIO13 ↔ PE13`).
+   - [ ] Ejecutar `ping` en ESP32-S3 (`COM11`) -> verificar timeout limpio sin bloqueo de ninguno de los dos MCU, caída de `ESP_REQ` (`GPIO14`) a `LOW`, e incremento del contador de timeout (`to_cmd` / `to_rsp` en `stats` de ESP32-S3).
+   - [ ] Reconectar la línea desconectada, esperar `> 300 ms` (`ESP_LINK_RECOVERY_WAIT_MS`) y ejecutar `ping` nuevamente en ESP32-S3 -> confirmar recuperación inmediata (`[PING] OK`) y retorno del STM32 a `state=ARMED_IDLE` en `esplink status`.
+

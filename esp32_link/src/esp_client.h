@@ -1,0 +1,172 @@
+#ifndef ESP_CLIENT_H
+#define ESP_CLIENT_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "EspProtocol.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* GET_STATUS sdFlags bit definitions (Core/Src/EspLinkDispatch.c:77-100). */
+#define ESP_SD_FLAG_READY           (1U << 0)
+#define ESP_SD_FLAG_SAFE_TO_REMOVE  (1U << 1)
+#define ESP_SD_FLAG_STORAGE_ALARM   (1U << 2)
+#define ESP_SD_FLAG_QUEUE_EMPTY     (1U << 3)
+#define ESP_SD_FLAG_QUEUE_FULL      (1U << 4)
+#define ESP_SD_FLAG_QUEUE_HIGH      (1U << 5)
+
+/* GET_CONFIG per-port flags bit definitions (Core/Src/EspLinkDispatch.c:187-194). */
+#define ESP_CFG_FLAG_CUSTOM_NODE_ID (1U << 0)
+#define ESP_CFG_FLAG_ETH_ENDPOINT   (1U << 1)
+
+/* Static array bounds (zero dynamic allocation). */
+#define ESP_CLIENT_MAX_ALARMS       (12U)
+#define ESP_CLIENT_ALARM_LABEL_MAX  (32U)
+#define ESP_CLIENT_MAX_DRIVERS      (24U)
+#define ESP_CLIENT_DRV_NAME_MAX     (24U)
+#define ESP_CLIENT_MAX_PORTS        (16U)
+
+#define ESP_CLIENT_STATUS_LEN       (25U)
+#define ESP_CLIENT_PORT_CFG_LEN     (7U)
+
+typedef enum
+{
+    ESP_CLI_OK = 0,
+    ESP_CLI_ERR_ARG,
+    ESP_CLI_ERR_SPI,
+    ESP_CLI_ERR_CRC,
+    ESP_CLI_ERR_PROTO,
+    ESP_CLI_ERR_SEQ,
+    ESP_CLI_ERR_TYPE,
+    ESP_CLI_ERR_STATUS,
+    ESP_CLI_ERR_LEN
+} EspClientResult_t;
+
+typedef struct
+{
+    uint32_t tx;
+    uint32_t rx_ok;
+    uint32_t crc_err;
+    uint32_t seq_err;
+    uint32_t type_err;
+    uint32_t proto_err;
+    uint32_t spi_err;
+    uint32_t status_err;
+} EspClientStats_t;
+
+/* 25-byte LE GET_STATUS payload (Core/Src/EspLinkDispatch.c:106-118). */
+typedef struct
+{
+    uint8_t  acqActive;
+    uint8_t  sdFlags;
+    uint8_t  activePorts;
+    uint8_t  activeAlarms;
+    uint32_t uptimeMs;
+    uint32_t generalMask;
+    uint32_t rxFrames;
+    uint32_t txFrames;
+    uint32_t errSum;
+    uint8_t  linkState;
+} EspStatusPayload_t;
+
+typedef struct
+{
+    uint8_t isGeneral;
+    uint8_t port;
+    uint8_t labelLen;
+    char    label[ESP_CLIENT_ALARM_LABEL_MAX];
+} EspAlarmEntry_t;
+
+typedef struct
+{
+    uint32_t        generalMask;
+    uint8_t         activeCount;
+    uint8_t         packedCount;
+    EspAlarmEntry_t items[ESP_CLIENT_MAX_ALARMS];
+} EspAlarmsPayload_t;
+
+typedef struct
+{
+    uint8_t id;
+    uint8_t nameLen;
+    char    shortName[ESP_CLIENT_DRV_NAME_MAX];
+} EspDriverEntry_t;
+
+typedef struct
+{
+    uint8_t          packedCount;
+    EspDriverEntry_t items[ESP_CLIENT_MAX_DRIVERS];
+} EspDriversPayload_t;
+
+typedef struct
+{
+    uint8_t  portIdx;
+    uint8_t  active;
+    uint8_t  driverId;
+    uint8_t  transportMode;
+    uint16_t nodeId;
+    uint8_t  flags;
+} EspPortCfgEntry_t;
+
+typedef struct
+{
+    uint8_t           totalPorts;
+    EspPortCfgEntry_t ports[ESP_CLIENT_MAX_PORTS];
+} EspConfigPayload_t;
+
+/**
+ * @brief Reset client sequence counter, last MCU status, and statistics.
+ */
+void EspClient_Init(void);
+
+/**
+ * @brief Zero all client statistics counters.
+ */
+void EspClient_ResetStats(void);
+
+/**
+ * @brief Copy accumulated client statistics into @p out.
+ */
+void EspClient_GetStats(EspClientStats_t *out);
+
+/**
+ * @brief Return the MCU EspStatus_t received in the most recent decoded response.
+ */
+EspStatus_t EspClient_GetLastMcuStatus(void);
+
+/**
+ * @brief Send ESP_CMD_PING and verify echoed payload bytes.
+ */
+EspClientResult_t EspClient_Ping(const uint8_t *txPayload,
+                                 uint16_t txLen,
+                                 uint8_t *rxPayload,
+                                 uint16_t rxCap,
+                                 uint16_t *rxLen);
+
+/**
+ * @brief Send ESP_CMD_GET_STATUS and parse the 25-byte LE payload.
+ */
+EspClientResult_t EspClient_GetStatus(EspStatusPayload_t *out);
+
+/**
+ * @brief Send ESP_CMD_GET_ALARMS and parse header + packed alarm records.
+ */
+EspClientResult_t EspClient_GetAlarms(EspAlarmsPayload_t *out);
+
+/**
+ * @brief Send ESP_CMD_LIST_DRIVERS and parse packed driver entries.
+ */
+EspClientResult_t EspClient_ListDrivers(EspDriversPayload_t *out);
+
+/**
+ * @brief Send ESP_CMD_GET_CONFIG and parse per-port 7-byte LE records.
+ */
+EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ESP_CLIENT_H */
