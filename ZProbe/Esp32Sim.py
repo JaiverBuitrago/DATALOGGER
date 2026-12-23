@@ -70,6 +70,8 @@ class EspCmdId(IntEnum):
     PORT_CUSTOM_CMD = 0x10
     GET_LAST_CUSTOM_RSP = 0x11
     CLEAR_ALARMS = 0x12
+    WIRELESS_SYNC = 0x20
+    WIRELESS_DEVICES = 0x21
 
 
 class EspStatus(IntEnum):

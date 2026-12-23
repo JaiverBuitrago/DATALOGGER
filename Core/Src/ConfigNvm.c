@@ -6,13 +6,35 @@
 #include <string.h>
 
 #define CONFIG_NVM_MAGIC        0x444C4346U /* "DLCF" */
-#define CONFIG_NVM_VERSION      1U
+#define CONFIG_NVM_VERSION_V1   1U
+#define CONFIG_NVM_VERSION      2U
 
 /* Últimos 16 KB de Flash (Bank 2, sectores 126 y 127 de 8 KB cada uno) */
 #define CONFIG_NVM_SLOT_A_ADDR  0x081FC000U
 #define CONFIG_NVM_SLOT_B_ADDR  0x081FE000U
 #define CONFIG_NVM_SECTOR_A     126U
 #define CONFIG_NVM_SECTOR_B     127U
+
+typedef struct
+{
+    AppPortConfig_t ports[TOTAL_PORTS];
+    EthNetConfig_t  ethNet;
+} AppConfigV1_t;
+
+#define CONFIG_NVM_V1_UNPADDED_SIZE (sizeof(uint32_t) * 4U + sizeof(AppConfigV1_t))
+#define CONFIG_NVM_V1_PAD_BYTES     (((16U - (CONFIG_NVM_V1_UNPADDED_SIZE % 16U)) % 16U) == 0U \
+                                     ? 16U                                                   \
+                                     : ((16U - (CONFIG_NVM_V1_UNPADDED_SIZE % 16U)) % 16U))
+
+typedef struct
+{
+    uint32_t      magic;
+    uint32_t      version;
+    uint32_t      seq;
+    AppConfigV1_t payload;
+    uint8_t       reserved[CONFIG_NVM_V1_PAD_BYTES];
+    uint32_t      crc32;
+} ConfigNvmRecordV1_t;
 
 #define CONFIG_NVM_UNPADDED_SIZE (sizeof(uint32_t) * 4U + sizeof(AppConfig_t))
 #define CONFIG_NVM_PAD_BYTES     (((16U - (CONFIG_NVM_UNPADDED_SIZE % 16U)) % 16U) == 0U \
@@ -29,6 +51,7 @@ typedef struct
     uint32_t    crc32;
 } ConfigNvmRecord_t;
 
+_Static_assert((sizeof(ConfigNvmRecordV1_t) % 16U) == 0U, "V1 quadword alignment required");
 _Static_assert((sizeof(ConfigNvmRecord_t) % 16U) == 0U, "Quadword alignment required");
 
 static uint32_t ConfigNvm_Crc32(const uint8_t *data, size_t len)
@@ -73,6 +96,25 @@ static bool ConfigNvm_ReadSlot(uint32_t slotAddr, ConfigNvmRecord_t *outRec)
     return (outRec->crc32 == expectedCrc);
 }
 
+static bool ConfigNvm_ReadSlotV1(uint32_t slotAddr, ConfigNvmRecordV1_t *outRec)
+{
+    memcpy(outRec, (const void *)(uintptr_t)slotAddr, sizeof(ConfigNvmRecordV1_t));
+
+    if (outRec->magic != CONFIG_NVM_MAGIC)
+    {
+        return false;
+    }
+
+    if (outRec->version != CONFIG_NVM_VERSION_V1)
+    {
+        return false;
+    }
+
+    uint32_t expectedCrc = ConfigNvm_Crc32((const uint8_t *)outRec,
+                                           offsetof(ConfigNvmRecordV1_t, crc32));
+    return (outRec->crc32 == expectedCrc);
+}
+
 bool ConfigNvm_Load(AppConfig_t *outCfg)
 {
     if (outCfg == NULL)
@@ -87,14 +129,7 @@ bool ConfigNvm_Load(AppConfig_t *outCfg)
 
     if (validA && validB)
     {
-        if (recA.seq >= recB.seq)
-        {
-            *outCfg = recA.payload;
-        }
-        else
-        {
-            *outCfg = recB.payload;
-        }
+        *outCfg = (recA.seq >= recB.seq) ? recA.payload : recB.payload;
         return true;
     }
 
@@ -107,6 +142,31 @@ bool ConfigNvm_Load(AppConfig_t *outCfg)
     if (validB)
     {
         *outCfg = recB.payload;
+        return true;
+    }
+
+    /* Fallback: migrate valid V1 slot with default wireless config */
+    ConfigNvmRecordV1_t v1A;
+    ConfigNvmRecordV1_t v1B;
+    bool validV1A = ConfigNvm_ReadSlotV1(CONFIG_NVM_SLOT_A_ADDR, &v1A);
+    bool validV1B = ConfigNvm_ReadSlotV1(CONFIG_NVM_SLOT_B_ADDR, &v1B);
+
+    if (validV1A || validV1B)
+    {
+        const ConfigNvmRecordV1_t *src = NULL;
+        if (validV1A && validV1B)
+        {
+            src = (v1A.seq >= v1B.seq) ? &v1A : &v1B;
+        }
+        else
+        {
+            src = validV1A ? &v1A : &v1B;
+        }
+
+        memset(outCfg, 0, sizeof(*outCfg));
+        memcpy(outCfg->ports, src->payload.ports, sizeof(outCfg->ports));
+        outCfg->ethNet = src->payload.ethNet;
+        AppConfig_InitWirelessDefaults(&outCfg->wireless);
         return true;
     }
 

@@ -4,6 +4,7 @@
 #include "AppConfig.h"
 #include "AppCore.h"
 #include "DriverCatalog.h"
+#include "EspLinkDispatch.h"
 #include "PortManager.h"
 #include "Ssd1315Oled.h"
 #include "UiButtons.h"
@@ -25,7 +26,10 @@
 #define OLED_UI_CLOCK_REFRESH_MS   500U
 #define OLED_UI_NOTICE_DURATION_MS 1500U
 #define OLED_UI_HOME_ITEM_COUNT    3U
-#define OLED_UI_CONFIG_ITEM_COUNT  6U
+#define OLED_UI_CONFIG_ITEM_COUNT  7U
+#define OLED_UI_WIRELESS_MENU_COUNT 5U
+#define OLED_UI_WIRELESS_REFRESH_MS 1000U
+#define OLED_UI_WIRELESS_PAGE_DEVS 2U
 #define OLED_UI_RS232_COUNT        5U
 #define OLED_UI_RS485_COUNT        3U
 #define OLED_UI_RTC_FIELD_COUNT    6U
@@ -46,6 +50,8 @@ typedef enum
     OLED_SCREEN_RS232_LIST,
     OLED_SCREEN_RS485_LIST,
     OLED_SCREEN_PORT_EDIT,
+    OLED_SCREEN_WIRELESS_MENU,
+    OLED_SCREEN_WIRELESS_DEVICES,
     OLED_SCREEN_RTC_EDIT,
     OLED_SCREEN_CONFIRM_SAVE,
     OLED_SCREEN_CONFIRM_RESET,
@@ -100,6 +106,7 @@ static uint8_t s_lastActivePorts = 0U;
 static bool s_lastRtcValid = false;
 static uint8_t s_lastAlarmCount = 0U;
 static uint32_t s_lastAlarmSig = 0U;
+static uint8_t s_lastWirelessSig = 0U;
 
 static uint8_t s_alarmMenuIdx = 0U;
 static AlarmGroupKind_t s_alarmGroupKind = ALARM_GRP_SD;
@@ -109,6 +116,13 @@ static uint8_t s_alarmDetailCount = 0U;
 static uint8_t s_alarmDetailScroll = 0U;
 static uint8_t s_splashStep = 0U;
 static uint32_t s_splashTick = 0U;
+
+static uint8_t s_wirelessMenuIdx = 0U;
+static uint8_t s_wirelessDevKind = ESP_WIRELESS_KIND_WIFI;
+static uint8_t s_wirelessDevScroll = 0U;
+static uint8_t s_wirelessDevCount = 0U;
+static uint32_t s_lastWirelessTick = 0U;
+static EspWirelessDevice_t s_wirelessDevBuf[ESP_WIRELESS_MAX_DEVICES];
 
 /* =========================================================
  * Tablas de puertos por categoría
@@ -306,6 +320,11 @@ static void OledUi_ExecuteSaveAndApply(void)
             ok = false;
             break;
         }
+    }
+
+    if (ok)
+    {
+        ok = AppConfig_SetWireless(&s_editCfg.wireless);
     }
 
     if (ok)
@@ -791,6 +810,7 @@ static void OledUi_BuildConfigMenuScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS +
         "RS-485",
         "USB",
         "ETH",
+        "WIRELESS",
         "RTC",
         "[Reset Defaults]"
     };
@@ -1007,6 +1027,149 @@ static void OledUi_BuildRtcEditScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U
     }
 }
 
+static const char *OledUi_WifiModeLabel(uint8_t mode)
+{
+    switch (mode)
+    {
+        case WIFI_MODE_AP:     return "AP";
+        case WIFI_MODE_STA:    return "STA";
+        case WIFI_MODE_AP_STA: return "AP+S";
+        default:               return "?";
+    }
+}
+
+static void OledUi_BuildWirelessMenuScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                           uint8_t *outInvMask)
+{
+    EspWirelessRuntime_t rt;
+    EspLinkDispatch_GetWirelessRuntime(&rt);
+
+    /* Keep row 0 title <= 16 chars so x=108..127 stays clear for US-04 icons */
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "WIRELESS");
+    *outInvMask = 0x01U;
+
+    char items[OLED_UI_WIRELESS_MENU_COUNT][OLED_UI_COLS + 1U];
+    (void)snprintf(items[0], sizeof(items[0]), "WiFi: %s",
+                   s_editCfg.wireless.wifiEnabled ? "ON" : "OFF");
+    (void)snprintf(items[1], sizeof(items[1]), "BLE: %s",
+                   s_editCfg.wireless.bleEnabled ? "ON" : "OFF");
+    (void)snprintf(items[2], sizeof(items[2]), "WiFi Devices (%u)",
+                   (unsigned)rt.wifiClients);
+    (void)snprintf(items[3], sizeof(items[3]), "BLE Devices (%u)",
+                   (unsigned)rt.bleClients);
+    (void)snprintf(items[4], sizeof(items[4]), "Mode: %s",
+                   OledUi_WifiModeLabel(s_editCfg.wireless.wifiMode));
+
+    for (uint8_t i = 0U; i < OLED_UI_WIRELESS_MENU_COUNT; i++)
+    {
+        uint8_t row = (uint8_t)(i + 1U);
+        bool selected = (i == s_wirelessMenuIdx);
+        (void)snprintf(lines[row], OLED_UI_COLS + 1U, "%c %.19s",
+                       selected ? '>' : ' ', items[i]);
+        if (selected)
+        {
+            *outInvMask |= (uint8_t)(1U << row);
+        }
+    }
+
+    if (rt.online)
+    {
+        (void)snprintf(lines[6], OLED_UI_COLS + 1U, "ESP:ON W:%s B:%s",
+                       rt.wifiUp ? "UP" : "--",
+                       rt.bleUp ? "UP" : "--");
+    }
+    else
+    {
+        (void)snprintf(lines[6], OLED_UI_COLS + 1U, "ESP:OFF");
+    }
+
+    (void)snprintf(lines[7], OLED_UI_COLS + 1U, "OK:Edit BACK:Back");
+}
+
+static void OledUi_BuildWirelessDevicesScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                              uint8_t *outInvMask)
+{
+    EspWirelessRuntime_t rt;
+    EspLinkDispatch_GetWirelessRuntime(&rt);
+
+    s_wirelessDevCount = EspLinkDispatch_GetWirelessDevices(
+        s_wirelessDevKind, s_wirelessDevBuf, ESP_WIRELESS_MAX_DEVICES);
+
+    if (s_wirelessDevScroll >= s_wirelessDevCount)
+    {
+        s_wirelessDevScroll = 0U;
+    }
+
+    /* Keep row 0 title <= 16 chars so x=108..127 stays clear for US-04 icons */
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "%s DEV (%u)",
+                   (s_wirelessDevKind == ESP_WIRELESS_KIND_WIFI) ? "WIFI" : "BLE",
+                   (unsigned)s_wirelessDevCount);
+    *outInvMask = 0x01U;
+
+    for (uint8_t r = 1U; r < OLED_UI_ROWS; r++)
+    {
+        lines[r][0] = '\0';
+    }
+
+    if (s_wirelessDevCount == 0U)
+    {
+        (void)snprintf(lines[2], OLED_UI_COLS + 1U, "%s",
+                       rt.online ? "  No devices found" : "  Link Offline");
+    }
+    else
+    {
+        for (uint8_t slot = 0U; slot < OLED_UI_WIRELESS_PAGE_DEVS; slot++)
+        {
+            uint8_t idx = (uint8_t)(s_wirelessDevScroll + slot);
+            if (idx >= s_wirelessDevCount)
+            {
+                break;
+            }
+            const EspWirelessDevice_t *dev = &s_wirelessDevBuf[idx];
+            uint8_t baseRow = (uint8_t)(1U + (slot * 3U));
+
+            const char idxCh = (char)('1' + (idx % 9U));
+            if (dev->name[0] != '\0')
+            {
+                (void)snprintf(lines[baseRow], OLED_UI_COLS + 1U, "%c.%.18s",
+                               idxCh, dev->name);
+            }
+            else
+            {
+                (void)snprintf(lines[baseRow], OLED_UI_COLS + 1U, "%c.Device",
+                               idxCh);
+            }
+
+            if (s_wirelessDevKind == ESP_WIRELESS_KIND_WIFI)
+            {
+                (void)snprintf(lines[baseRow + 1U], OLED_UI_COLS + 1U, "IP:%u.%u.%u.%u",
+                               (unsigned)dev->ip[0], (unsigned)dev->ip[1],
+                               (unsigned)dev->ip[2], (unsigned)dev->ip[3]);
+            }
+            else
+            {
+                (void)snprintf(lines[baseRow + 1U], OLED_UI_COLS + 1U, "RSSI:%d dBm",
+                               (int)dev->rssi);
+            }
+
+            (void)snprintf(lines[baseRow + 2U], OLED_UI_COLS + 1U,
+                           "MC:%02X:%02X:%02X:%02X:%02X:%02X",
+                           (unsigned)dev->mac[0], (unsigned)dev->mac[1],
+                           (unsigned)dev->mac[2], (unsigned)dev->mac[3],
+                           (unsigned)dev->mac[4], (unsigned)dev->mac[5]);
+        }
+    }
+
+    if (s_wirelessDevCount > OLED_UI_WIRELESS_PAGE_DEVS)
+    {
+        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "NEXT:Scroll BACK:Back");
+    }
+    else
+    {
+        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "BACK:Back  HOME:Home");
+    }
+}
+
 static bool OledUi_BytesEqual(const uint8_t *a, const uint8_t *b, uint8_t len)
 {
     for (uint8_t i = 0U; i < len; i++)
@@ -1033,6 +1196,16 @@ static bool OledUi_PortConfigEqual(const AppPortConfig_t *a, const AppPortConfig
                              (uint8_t)sizeof(a->ethEndpoint.remoteIp));
 }
 
+static bool OledUi_WirelessConfigEqual(const WirelessConfig_t *a, const WirelessConfig_t *b)
+{
+    return (a->wifiEnabled == b->wifiEnabled) &&
+           (a->wifiMode == b->wifiMode) &&
+           (a->bleEnabled == b->bleEnabled) &&
+           (strncmp(a->wifiSsid, b->wifiSsid, sizeof(a->wifiSsid)) == 0) &&
+           (strncmp(a->wifiPass, b->wifiPass, sizeof(a->wifiPass)) == 0) &&
+           (strncmp(a->bleName, b->bleName, sizeof(a->bleName)) == 0);
+}
+
 static bool OledUi_HasUnsavedChanges(void)
 {
     const AppConfig_t *cur = AppConfig_Get();
@@ -1053,6 +1226,11 @@ static bool OledUi_HasUnsavedChanges(void)
         !OledUi_BytesEqual(s_editCfg.ethNet.netmask, cur->ethNet.netmask, (uint8_t)sizeof(cur->ethNet.netmask)) ||
         !OledUi_BytesEqual(s_editCfg.ethNet.gateway, cur->ethNet.gateway, (uint8_t)sizeof(cur->ethNet.gateway)) ||
         !OledUi_BytesEqual(s_editCfg.ethNet.mac, cur->ethNet.mac, (uint8_t)sizeof(cur->ethNet.mac)))
+    {
+        return true;
+    }
+
+    if (!OledUi_WirelessConfigEqual(&s_editCfg.wireless, &cur->wireless))
     {
         return true;
     }
@@ -1302,15 +1480,101 @@ static void OledUi_HandleConfigMenuButton(UiButtonId_t btn)
                 case 3U: /* ETH */
                     OledUi_EnterPortEdit(PORT_ETH, OLED_SCREEN_CONFIG_MENU);
                     break;
-                case 4U: /* RTC */
+                case 4U: /* WIRELESS */
+                    s_wirelessMenuIdx = 0U;
+                    s_lastWirelessTick = HAL_GetTick() - OLED_UI_WIRELESS_REFRESH_MS;
+                    OledUi_EnterScreen(OLED_SCREEN_WIRELESS_MENU);
+                    break;
+                case 5U: /* RTC */
                     OledUi_EnterRtcEdit();
                     break;
-                case 5U: /* Reset Defaults */
+                case 6U: /* Reset Defaults */
                     OledUi_EnterScreen(OLED_SCREEN_CONFIRM_RESET);
                     break;
                 default:
                     break;
             }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void OledUi_HandleWirelessMenuButton(UiButtonId_t btn)
+{
+    switch (btn)
+    {
+        case UI_BTN_NEXT:
+            s_wirelessMenuIdx = (uint8_t)((s_wirelessMenuIdx + 1U) % OLED_UI_WIRELESS_MENU_COUNT);
+            s_uiDirty = true;
+            break;
+
+        case UI_BTN_BACK:
+            OledUi_EnterScreen(OLED_SCREEN_CONFIG_MENU);
+            break;
+
+        case UI_BTN_HOME:
+            OledUi_RequestExitToHome();
+            break;
+
+        case UI_BTN_OK:
+            switch (s_wirelessMenuIdx)
+            {
+                case 0U: /* WiFi ON/OFF */
+                    s_editCfg.wireless.wifiEnabled = !s_editCfg.wireless.wifiEnabled;
+                    s_uiDirty = true;
+                    break;
+                case 1U: /* BLE ON/OFF */
+                    s_editCfg.wireless.bleEnabled = !s_editCfg.wireless.bleEnabled;
+                    s_uiDirty = true;
+                    break;
+                case 2U: /* WiFi Devices */
+                    s_wirelessDevKind = ESP_WIRELESS_KIND_WIFI;
+                    s_wirelessDevScroll = 0U;
+                    s_lastWirelessTick = HAL_GetTick() - OLED_UI_WIRELESS_REFRESH_MS;
+                    OledUi_EnterScreen(OLED_SCREEN_WIRELESS_DEVICES);
+                    break;
+                case 3U: /* BLE Devices */
+                    s_wirelessDevKind = ESP_WIRELESS_KIND_BLE;
+                    s_wirelessDevScroll = 0U;
+                    s_lastWirelessTick = HAL_GetTick() - OLED_UI_WIRELESS_REFRESH_MS;
+                    OledUi_EnterScreen(OLED_SCREEN_WIRELESS_DEVICES);
+                    break;
+                case 4U: /* Mode: AP / STA / AP+S */
+                    s_editCfg.wireless.wifiMode =
+                        (uint8_t)((s_editCfg.wireless.wifiMode + 1U) % 3U);
+                    s_uiDirty = true;
+                    break;
+                default:
+                    break;
+            }
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void OledUi_HandleWirelessDevicesButton(UiButtonId_t btn)
+{
+    switch (btn)
+    {
+        case UI_BTN_NEXT:
+            if (s_wirelessDevCount > OLED_UI_WIRELESS_PAGE_DEVS)
+            {
+                s_wirelessDevScroll =
+                    (uint8_t)((s_wirelessDevScroll + 1U) % s_wirelessDevCount);
+                s_uiDirty = true;
+            }
+            break;
+
+        case UI_BTN_BACK:
+            OledUi_EnterScreen(OLED_SCREEN_WIRELESS_MENU);
+            break;
+
+        case UI_BTN_HOME:
+            OledUi_RequestExitToHome();
             break;
 
         default:
@@ -1668,6 +1932,12 @@ static void OledUi_HandleButton(UiButtonId_t btn)
         case OLED_SCREEN_PORT_EDIT:
             OledUi_HandlePortEditButton(btn);
             break;
+        case OLED_SCREEN_WIRELESS_MENU:
+            OledUi_HandleWirelessMenuButton(btn);
+            break;
+        case OLED_SCREEN_WIRELESS_DEVICES:
+            OledUi_HandleWirelessDevicesButton(btn);
+            break;
         case OLED_SCREEN_RTC_EDIT:
             OledUi_HandleRtcEditButton(btn);
             break;
@@ -1690,6 +1960,96 @@ static void OledUi_HandleButton(UiButtonId_t btn)
 }
 
 /* =========================================================
+ * Iconos de estado inalámbrico en barra de título (fila 0)
+ * ========================================================= */
+
+/* 7x7 WiFi icon (MSB = left pixel, x=119..125, y=0..6) */
+static const uint8_t kWifiIcon7x7[7] =
+{
+    0x3EU, /* .#####. */
+    0x41U, /* #.....# */
+    0x1CU, /* ..###.. */
+    0x22U, /* .#...#. */
+    0x08U, /* ...#... */
+    0x14U, /* ..#.#.. */
+    0x08U, /* ...#... */
+};
+
+/* 5x7 Bluetooth rune icon (MSB = left pixel, x=111..115, y=0..6) */
+static const uint8_t kBtIcon5x7[7] =
+{
+    0x04U, /* ..#.. */
+    0x06U, /* ..##. */
+    0x15U, /* #.#.# */
+    0x0EU, /* .###. */
+    0x15U, /* #.#.# */
+    0x06U, /* ..##. */
+    0x04U, /* ..#.. */
+};
+
+static uint8_t OledUi_ComputeWirelessSignature(void)
+{
+    const AppConfig_t *cfg = AppConfig_Get();
+    EspWirelessRuntime_t rt;
+    EspLinkDispatch_GetWirelessRuntime(&rt);
+
+    uint8_t sig = 0U;
+    if (cfg->wireless.wifiEnabled)                { sig |= (1U << 0); }
+    if (cfg->wireless.bleEnabled)                 { sig |= (1U << 1); }
+    if (rt.wifiUp)                                { sig |= (1U << 2); }
+    if (rt.bleUp)                                 { sig |= (1U << 3); }
+    if ((rt.wifiClients > 0U) || rt.staConnected) { sig |= (1U << 4); }
+    if (rt.bleClients > 0U)                       { sig |= (1U << 5); }
+    if (rt.online)                                { sig |= (1U << 6); }
+    return sig;
+}
+
+static void OledUi_DrawWirelessIcons(bool inverted)
+{
+    const AppConfig_t *cfg = AppConfig_Get();
+    EspWirelessRuntime_t rt;
+    EspLinkDispatch_GetWirelessRuntime(&rt);
+
+    const bool fgOn = !inverted;
+
+    if (cfg->wireless.bleEnabled)
+    {
+        for (uint8_t y = 0U; y < 7U; y++)
+        {
+            const uint8_t rowBits = kBtIcon5x7[y];
+            for (uint8_t x = 0U; x < 5U; x++)
+            {
+                if ((rowBits & (uint8_t)(1U << (4U - x))) != 0U)
+                {
+                    Ssd1315_DrawPixel((uint8_t)(111U + x), y, fgOn);
+                }
+            }
+        }
+    }
+
+    if (cfg->wireless.wifiEnabled)
+    {
+        const bool wifiConnected = (rt.online && rt.wifiUp &&
+                                    ((rt.wifiClients > 0U) || rt.staConnected));
+        for (uint8_t y = 0U; y < 7U; y++)
+        {
+            const uint8_t rowBits = kWifiIcon7x7[y];
+            for (uint8_t x = 0U; x < 7U; x++)
+            {
+                if ((rowBits & (uint8_t)(1U << (6U - x))) != 0U)
+                {
+                    Ssd1315_DrawPixel((uint8_t)(119U + x), y, fgOn);
+                }
+            }
+        }
+        if (wifiConnected)
+        {
+            Ssd1315_DrawPixel(122U, 5U, fgOn);
+        }
+    }
+}
+
+/* =========================================================
  * Renderizado diferencial (solo filas modificadas)
  * ========================================================= */
 
@@ -1701,7 +2061,9 @@ static void OledUi_RenderIfNeeded(bool force)
     }
 
     const uint32_t now = HAL_GetTick();
-    bool needEvaluate = force || s_uiDirty;
+    const uint8_t wirelessSig = OledUi_ComputeWirelessSignature();
+    const bool wirelessSigChanged = (wirelessSig != s_lastWirelessSig);
+    bool needEvaluate = force || s_uiDirty || wirelessSigChanged;
 
     if (s_screen == OLED_SCREEN_HOME)
     {
@@ -1758,6 +2120,20 @@ static void OledUi_RenderIfNeeded(bool force)
         s_lastAlarmCount = alarmCount;
         s_lastAlarmSig = alarmSig;
     }
+    else if ((s_screen == OLED_SCREEN_WIRELESS_MENU) ||
+             (s_screen == OLED_SCREEN_WIRELESS_DEVICES))
+    {
+        if ((uint32_t)(now - s_lastWirelessTick) >= OLED_UI_WIRELESS_REFRESH_MS)
+        {
+            s_lastWirelessTick = now;
+            needEvaluate = true;
+        }
+
+        if (!needEvaluate)
+        {
+            return;
+        }
+    }
     else if (!needEvaluate)
     {
         return;
@@ -1797,6 +2173,12 @@ static void OledUi_RenderIfNeeded(bool force)
         case OLED_SCREEN_PORT_EDIT:
             OledUi_BuildPortEditScreen(nextLines, &nextInvMask);
             break;
+        case OLED_SCREEN_WIRELESS_MENU:
+            OledUi_BuildWirelessMenuScreen(nextLines, &nextInvMask);
+            break;
+        case OLED_SCREEN_WIRELESS_DEVICES:
+            OledUi_BuildWirelessDevicesScreen(nextLines, &nextInvMask);
+            break;
         case OLED_SCREEN_RTC_EDIT:
             OledUi_BuildRtcEditScreen(nextLines, &nextInvMask);
             break;
@@ -1814,6 +2196,7 @@ static void OledUi_RenderIfNeeded(bool force)
     }
 
     if (!force &&
+        !wirelessSigChanged &&
         (nextInvMask == s_renderedInvMask) &&
         (memcmp(nextLines, s_renderedLines, sizeof(nextLines)) == 0))
     {
@@ -1826,6 +2209,7 @@ static void OledUi_RenderIfNeeded(bool force)
         Ssd1315_Clear();
     }
 
+    bool row0Redrawn = false;
     for (uint8_t row = 0U; row < OLED_UI_ROWS; row++)
     {
         const bool inv = ((nextInvMask & (uint8_t)(1U << row)) != 0U);
@@ -1835,6 +2219,10 @@ static void OledUi_RenderIfNeeded(bool force)
             (inv != prevInv) ||
             (strncmp(nextLines[row], s_renderedLines[row], OLED_UI_COLS + 1U) != 0))
         {
+            if (row == 0U)
+            {
+                row0Redrawn = true;
+            }
             if (!force || inv)
             {
                 Ssd1315_FillRect(0U, (uint8_t)(row * 8U), SSD1315_WIDTH, 8U, inv);
@@ -1859,8 +2247,19 @@ static void OledUi_RenderIfNeeded(bool force)
         }
     }
 
+    if (force || row0Redrawn || wirelessSigChanged)
+    {
+        const bool row0Inv = ((nextInvMask & 1U) != 0U);
+        if (!force && !row0Redrawn && wirelessSigChanged)
+        {
+            Ssd1315_FillRect(108U, 0U, (uint8_t)(SSD1315_WIDTH - 108U), 8U, row0Inv);
+        }
+        OledUi_DrawWirelessIcons(row0Inv);
+    }
+
     memcpy(s_renderedLines, nextLines, sizeof(nextLines));
     s_renderedInvMask = nextInvMask;
+    s_lastWirelessSig = wirelessSig;
     s_forceRedraw = false;
     s_uiDirty = false;
 }
@@ -1885,6 +2284,7 @@ void OledUi_Init(void)
     s_lastClockTick = HAL_GetTick();
     s_lastAlarmCount = 0U;
     s_lastAlarmSig = 0U;
+    s_lastWirelessSig = 0U;
     s_alarmMenuIdx = 0U;
     s_alarmGroupKind = ALARM_GRP_SD;
     s_alarmPortCursor = 0U;

@@ -160,10 +160,74 @@ EspClientResult_t EspClient_GetAlarms(EspAlarmsPayload_t *out);
  */
 EspClientResult_t EspClient_ListDrivers(EspDriversPayload_t *out);
 
+/* Wireless sync & device reporting bounds/flags (ESP_CMD_WIRELESS_*). */
+#define ESP_CLIENT_WIRELESS_MAX_DEVS    (8U)
+#define ESP_CLIENT_WIRELESS_DEV_PER_PKT (6U)
+#define ESP_CLIENT_WIRELESS_SYNC_TX_LEN (20U)
+#define ESP_CLIENT_WIRELESS_SYNC_RX_LEN (126U)
+#define ESP_CLIENT_WIRELESS_DEV_HDR_LEN (4U)
+#define ESP_CLIENT_WIRELESS_DEV_ENT_LEN (40U)
+
+#define ESP_CLIENT_WL_FLAG_WIFI_UP      (1U << 0)
+#define ESP_CLIENT_WL_FLAG_BLE_UP       (1U << 1)
+#define ESP_CLIENT_WL_FLAG_STA_CONN     (1U << 2)
+
+#define ESP_CLIENT_WL_CFG_WIFI_EN       (1U << 0)
+#define ESP_CLIENT_WL_CFG_BLE_EN        (1U << 1)
+
+#define ESP_CLIENT_WL_KIND_WIFI         (0U)
+#define ESP_CLIENT_WL_KIND_BLE          (1U)
+
+typedef struct
+{
+    uint8_t  flags;
+    uint8_t  wifiClients;
+    uint8_t  bleClients;
+    uint8_t  lastErr;
+    uint32_t appliedCfgSeq;
+    uint8_t  ownIp[4];
+    uint8_t  ownMac[6];
+} EspWirelessSyncReq_t;
+
+typedef struct
+{
+    uint32_t desiredCfgSeq;
+    uint8_t  flags;
+    uint8_t  wifiMode;
+    uint8_t  ssidLen;
+    uint8_t  passLen;
+    uint8_t  bleNameLen;
+    char     ssid[33];
+    char     pass[65];
+    char     bleName[21];
+} EspWirelessCfgRsp_t;
+
+typedef struct
+{
+    uint8_t mac[6];
+    uint8_t ip[4];
+    int8_t  rssi;
+    uint8_t flags;
+    char    name[28];
+} EspWirelessDev_t;
+
 /**
  * @brief Send ESP_CMD_GET_CONFIG and parse per-port 7-byte LE records.
  */
 EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out);
+
+/**
+ * @brief Send ESP_CMD_WIRELESS_SYNC (20 B TX) and parse desired config (126 B RX).
+ */
+EspClientResult_t EspClient_WirelessSync(const EspWirelessSyncReq_t *req,
+                                         EspWirelessCfgRsp_t *outCfg);
+
+/**
+ * @brief Send ESP_CMD_WIRELESS_DEVICES chunks (up to 6 entries of 40 B per frame).
+ */
+EspClientResult_t EspClient_PushWirelessDevices(uint8_t kind,
+                                                const EspWirelessDev_t *devs,
+                                                uint8_t total);
 
 #ifdef __cplusplus
 }

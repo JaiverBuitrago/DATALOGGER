@@ -21,6 +21,10 @@
 
 #include "esp_client.h"
 #include "spi_link.h"
+#include "wireless_mgr.h"
+
+#define WIRELESS_SYNC_INTERVAL_MS     (1000UL)
+#define WIRELESS_DEV_PUSH_INTERVAL_MS (2000UL)
 
 #define CLI_BAUD_RATE       (115200UL)
 #define CLI_LINE_MAX        (128U)
@@ -37,6 +41,15 @@ static EspAlarmsPayload_t  s_alarms;
 static EspDriversPayload_t s_drivers;
 static EspConfigPayload_t  s_config;
 static uint8_t             s_pingRx[ESP_MAX_PAYLOAD + 1U];
+
+static EspWirelessSyncReq_t s_wlReq;
+static EspWirelessCfgRsp_t  s_wlCfg;
+static EspWirelessDev_t     s_wlDevs[ESP_CLIENT_WIRELESS_MAX_DEVS];
+static bool                 s_inCliCmd = false;
+static uint32_t             s_lastWlSyncMs = 0UL;
+static uint32_t             s_lastWlDevPushMs = 0UL;
+static uint8_t              s_lastWifiClients = 0xFFU;
+static uint8_t              s_lastBleClients = 0xFFU;
 
 static const char *ResultToStr(EspClientResult_t res)
 {
@@ -102,6 +115,7 @@ static void CmdHelp(void)
     Serial.println("  selftest    - Run PING, STATUS, ALARMS, DRIVERS, CONFIG check");
     Serial.println("  stress [N]  - Run N PING+GET_STATUS cycles (default 10)");
     Serial.println("  stats       - Show SpiLink and EspClient statistics");
+    Serial.println("  wireless    - Show local WiFi/BLE status and connected devices");
     Serial.println("  reset       - Reset SPI bus and client statistics");
 }
 
@@ -520,6 +534,98 @@ static void CmdReset(void)
                   (int)err);
 }
 
+static void CmdWireless(void)
+{
+    WirelessMgr_GetStatus(&s_wlReq);
+    Serial.printf("[WIRELESS] wifi=%s ble=%s sta=%s wifiCli=%u bleCli=%u seq=%lu err=%u ip=%u.%u.%u.%u mac=%02X:%02X:%02X:%02X:%02X:%02X\r\n",
+                  ((s_wlReq.flags & ESP_CLIENT_WL_FLAG_WIFI_UP) != 0U) ? "UP" : "OFF",
+                  ((s_wlReq.flags & ESP_CLIENT_WL_FLAG_BLE_UP) != 0U) ? "UP" : "OFF",
+                  ((s_wlReq.flags & ESP_CLIENT_WL_FLAG_STA_CONN) != 0U) ? "YES" : "NO",
+                  (unsigned int)s_wlReq.wifiClients,
+                  (unsigned int)s_wlReq.bleClients,
+                  (unsigned long)s_wlReq.appliedCfgSeq,
+                  (unsigned int)s_wlReq.lastErr,
+                  (unsigned int)s_wlReq.ownIp[0], (unsigned int)s_wlReq.ownIp[1],
+                  (unsigned int)s_wlReq.ownIp[2], (unsigned int)s_wlReq.ownIp[3],
+                  (unsigned int)s_wlReq.ownMac[0], (unsigned int)s_wlReq.ownMac[1],
+                  (unsigned int)s_wlReq.ownMac[2], (unsigned int)s_wlReq.ownMac[3],
+                  (unsigned int)s_wlReq.ownMac[4], (unsigned int)s_wlReq.ownMac[5]);
+
+    uint8_t wn = WirelessMgr_GetWifiDevices(s_wlDevs, ESP_CLIENT_WIRELESS_MAX_DEVS);
+    Serial.printf("  WiFi devices (%u):\r\n", (unsigned int)wn);
+    for (uint8_t i = 0U; i < wn; i++)
+    {
+        Serial.printf("    [%u] mac=%02X:%02X:%02X:%02X:%02X:%02X ip=%u.%u.%u.%u rssi=%d name=%s\r\n",
+                      (unsigned int)i,
+                      (unsigned int)s_wlDevs[i].mac[0], (unsigned int)s_wlDevs[i].mac[1],
+                      (unsigned int)s_wlDevs[i].mac[2], (unsigned int)s_wlDevs[i].mac[3],
+                      (unsigned int)s_wlDevs[i].mac[4], (unsigned int)s_wlDevs[i].mac[5],
+                      (unsigned int)s_wlDevs[i].ip[0], (unsigned int)s_wlDevs[i].ip[1],
+                      (unsigned int)s_wlDevs[i].ip[2], (unsigned int)s_wlDevs[i].ip[3],
+                      (int)s_wlDevs[i].rssi,
+                      s_wlDevs[i].name);
+    }
+
+    uint8_t bn = WirelessMgr_GetBleDevices(s_wlDevs, ESP_CLIENT_WIRELESS_MAX_DEVS);
+    Serial.printf("  BLE devices (%u):\r\n", (unsigned int)bn);
+    for (uint8_t i = 0U; i < bn; i++)
+    {
+        Serial.printf("    [%u] mac=%02X:%02X:%02X:%02X:%02X:%02X rssi=%d flags=0x%02X name=%s\r\n",
+                      (unsigned int)i,
+                      (unsigned int)s_wlDevs[i].mac[0], (unsigned int)s_wlDevs[i].mac[1],
+                      (unsigned int)s_wlDevs[i].mac[2], (unsigned int)s_wlDevs[i].mac[3],
+                      (unsigned int)s_wlDevs[i].mac[4], (unsigned int)s_wlDevs[i].mac[5],
+                      (int)s_wlDevs[i].rssi,
+                      (unsigned int)s_wlDevs[i].flags,
+                      s_wlDevs[i].name);
+    }
+}
+
+static void PollWirelessSync(void)
+{
+    if (s_inCliCmd)
+    {
+        return;
+    }
+
+    WirelessMgr_Tick();
+
+    uint32_t now = millis();
+    bool doSync = ((now - s_lastWlSyncMs) >= WIRELESS_SYNC_INTERVAL_MS);
+
+    WirelessMgr_GetStatus(&s_wlReq);
+    bool countChanged = (s_wlReq.wifiClients != s_lastWifiClients) ||
+                        (s_wlReq.bleClients != s_lastBleClients);
+    bool doPush = countChanged || ((now - s_lastWlDevPushMs) >= WIRELESS_DEV_PUSH_INTERVAL_MS);
+
+    if (doSync)
+    {
+        s_lastWlSyncMs = now;
+        EspClientResult_t res = EspClient_WirelessSync(&s_wlReq, &s_wlCfg);
+        if (res == ESP_CLI_OK)
+        {
+            WirelessMgr_ApplyConfig(&s_wlCfg);
+            WirelessMgr_GetStatus(&s_wlReq);
+        }
+    }
+
+    if (doPush)
+    {
+        s_lastWlDevPushMs = now;
+        uint8_t wn = WirelessMgr_GetWifiDevices(s_wlDevs, ESP_CLIENT_WIRELESS_MAX_DEVS);
+        if (EspClient_PushWirelessDevices(ESP_CLIENT_WL_KIND_WIFI, s_wlDevs, wn) == ESP_CLI_OK)
+        {
+            s_lastWifiClients = s_wlReq.wifiClients;
+        }
+
+        uint8_t bn = WirelessMgr_GetBleDevices(s_wlDevs, ESP_CLIENT_WIRELESS_MAX_DEVS);
+        if (EspClient_PushWirelessDevices(ESP_CLIENT_WL_KIND_BLE, s_wlDevs, bn) == ESP_CLI_OK)
+        {
+            s_lastBleClients = s_wlReq.bleClients;
+        }
+    }
+}
+
 static void DispatchLine(char *line)
 {
     /* Trim leading spaces/tabs */
@@ -591,6 +697,10 @@ static void DispatchLine(char *line)
     {
         CmdStats();
     }
+    else if (strcasecmp(line, "wireless") == 0)
+    {
+        CmdWireless();
+    }
     else if (strcasecmp(line, "reset") == 0)
     {
         CmdReset();
@@ -630,7 +740,9 @@ static void PollSerialCli(void)
             else
             {
                 s_lineBuf[s_lineLen] = '\0';
+                s_inCliCmd = true;
                 DispatchLine(s_lineBuf);
+                s_inCliCmd = false;
             }
             s_lineLen = 0U;
             s_lineOverflow = false;
@@ -670,6 +782,7 @@ void setup(void)
 
     esp_err_t spiErr = SpiLink_Init();
     EspClient_Init();
+    WirelessMgr_Init();
 
     if (spiErr == ESP_OK)
     {
@@ -689,4 +802,5 @@ void setup(void)
 void loop(void)
 {
     PollSerialCli();
+    PollWirelessSync();
 }

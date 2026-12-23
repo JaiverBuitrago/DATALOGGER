@@ -182,6 +182,71 @@ def test_alarms_drivers_config_layouts() -> None:
         _assert(dec_payload == payload, f"payload mismatch for {cmd_id.name}")
 
 
+def test_wireless_sync_and_devices_layouts() -> None:
+    # 0x20U TX (ESP -> MCU): 20 B LE
+    # flags(u8), wifiClients(u8), bleClients(u8), lastErr(u8), appliedCfgSeq(u32), ownIp[4], ownMac[6], reserved[2]
+    sync_tx_fmt = "<BBBBI4s6s2s"
+    _assert(struct.calcsize(sync_tx_fmt) == 20, "WIRELESS_SYNC TX must be 20 bytes")
+    sync_tx = struct.pack(sync_tx_fmt, 0x07, 2, 1, 0, 5, bytes([192, 168, 4, 1]), bytes([1, 2, 3, 4, 5, 6]), b"\x00\x00")
+    hdr_tx = sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.WIRELESS_SYNC, seq=0x30)
+    st, raw_tx = sim.encode_frame(hdr_tx, sync_tx)
+    _assert(st == sim.EspStatus.OK, "encode WIRELESS_SYNC TX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_tx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode WIRELESS_SYNC TX failed")
+    _assert(dec_hdr.payload_len == 20 and dec_payload == sync_tx, "WIRELESS_SYNC TX mismatch")
+
+    # 0x20U RX (MCU -> ESP): 126 B LE
+    # desiredCfgSeq(u32), flags(u8), wifiMode(u8), ssidLen(u8), passLen(u8), bleNameLen(u8),
+    # ssid[32], pass[64], bleName[20], reserved[1]
+    sync_rx_fmt = "<IBBBBB32s64s20sB"
+    _assert(struct.calcsize(sync_rx_fmt) == 126, "WIRELESS_SYNC RX must be 126 bytes")
+    ssid = b"DATALOGGER_AP".ljust(32, b"\x00")
+    pw = b"secret123".ljust(64, b"\x00")
+    ble = b"DL-ESP32".ljust(20, b"\x00")
+    sync_rx = struct.pack(sync_rx_fmt, 6, 0x03, 0, 13, 9, 8, ssid, pw, ble, 0)
+    hdr_rx = sim.EspFrameHdr(type=sim.EspFrameType.RSP, cmd_id=sim.EspCmdId.WIRELESS_SYNC, seq=0x30, status=sim.EspStatus.OK)
+    st, raw_rx = sim.encode_frame(hdr_rx, sync_rx)
+    _assert(st == sim.EspStatus.OK, "encode WIRELESS_SYNC RX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_rx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode WIRELESS_SYNC RX failed")
+    _assert(dec_hdr.payload_len == 126 and dec_payload == sync_rx, "WIRELESS_SYNC RX mismatch")
+
+    # 0x21U TX (ESP -> MCU): header 4 B + up to 6 entries * 40 B = 244 B max
+    dev_entry_fmt = "<6s4sbB28s"
+    _assert(struct.calcsize(dev_entry_fmt) == 40, "WIRELESS_DEV entry must be 40 bytes")
+    _assert(4 + 6 * 40 == sim.ESP_MAX_PAYLOAD, "6 device entries must fit exactly in ESP_MAX_PAYLOAD (244 B)")
+
+    # Clear message (total=0, count=0)
+    clr = struct.pack("<BBBB", 0, 0, 0, 0)
+    st, raw_clr = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.WIRELESS_DEVICES, seq=0x31),
+        clr,
+    )
+    _assert(st == sim.EspStatus.OK, "encode WIRELESS_DEVICES clear failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_clr)
+    _assert(dec_st == sim.EspStatus.OK and dec_payload == clr, "decode WIRELESS_DEVICES clear failed")
+
+    # Full 6-entry packet
+    entry = struct.pack(dev_entry_fmt, b"\xAA\xBB\xCC\xDD\xEE\xFF", bytes([192, 168, 4, 2]), -55, 1, b"STA-EEFF".ljust(28, b"\x00"))
+    pkt6 = struct.pack("<BBBB", 0, 6, 0, 6) + (entry * 6)
+    _assert(len(pkt6) == sim.ESP_MAX_PAYLOAD, f"6-entry pkt size {len(pkt6)} != {sim.ESP_MAX_PAYLOAD}")
+    st, raw_pkt6 = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.WIRELESS_DEVICES, seq=0x32),
+        pkt6,
+    )
+    _assert(st == sim.EspStatus.OK, "encode WIRELESS_DEVICES 6-entry failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_pkt6)
+    _assert(dec_st == sim.EspStatus.OK and dec_payload == pkt6, "decode WIRELESS_DEVICES 6-entry failed")
+
+    # Overflow check: 7 entries (284 B) must fail encode
+    pkt7 = struct.pack("<BBBB", 0, 7, 0, 7) + (entry * 7)
+    st, _ = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.WIRELESS_DEVICES, seq=0x33),
+        pkt7,
+    )
+    _assert(st == sim.EspStatus.ERR_LEN, f"expected ERR_LEN for 7 entries, got {st}")
+
+
 def main() -> int:
     tests = [
         ("crc16_vector", test_crc16_vector),
@@ -191,6 +256,7 @@ def main() -> int:
         ("length_errors", test_length_errors),
         ("get_status_25b_le", test_get_status_25b_le),
         ("alarms_drivers_config_layouts", test_alarms_drivers_config_layouts),
+        ("wireless_sync_and_devices_layouts", test_wireless_sync_and_devices_layouts),
     ]
     for name, fn in tests:
         fn()

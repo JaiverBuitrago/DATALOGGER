@@ -418,3 +418,164 @@ EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out)
     out->totalPorts = totalPorts;
     return ESP_CLI_OK;
 }
+
+static void WriteU32Le(uint8_t *dst, uint32_t val)
+{
+    dst[0] = (uint8_t)(val & 0xFFU);
+    dst[1] = (uint8_t)((val >> 8U) & 0xFFU);
+    dst[2] = (uint8_t)((val >> 16U) & 0xFFU);
+    dst[3] = (uint8_t)((val >> 24U) & 0xFFU);
+}
+
+EspClientResult_t EspClient_WirelessSync(const EspWirelessSyncReq_t *req,
+                                         EspWirelessCfgRsp_t *outCfg)
+{
+    uint8_t txBuf[ESP_CLIENT_WIRELESS_SYNC_TX_LEN];
+    uint8_t rxBuf[ESP_CLIENT_WIRELESS_SYNC_RX_LEN];
+    uint16_t gotLen = 0U;
+    EspClientResult_t res;
+    uint8_t ssidLen;
+    uint8_t passLen;
+    uint8_t bleLen;
+
+    if ((req == NULL) || (outCfg == NULL))
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    (void)memset(txBuf, 0, sizeof(txBuf));
+    txBuf[0] = req->flags;
+    txBuf[1] = req->wifiClients;
+    txBuf[2] = req->bleClients;
+    txBuf[3] = req->lastErr;
+    WriteU32Le(&txBuf[4], req->appliedCfgSeq);
+    (void)memcpy(&txBuf[8], req->ownIp, 4U);
+    (void)memcpy(&txBuf[12], req->ownMac, 6U);
+
+    res = Exchange((uint8_t)ESP_CMD_WIRELESS_SYNC,
+                   txBuf,
+                   (uint16_t)sizeof(txBuf),
+                   rxBuf,
+                   (uint16_t)sizeof(rxBuf),
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (gotLen != ESP_CLIENT_WIRELESS_SYNC_RX_LEN)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    ssidLen = rxBuf[6];
+    passLen = rxBuf[7];
+    bleLen  = rxBuf[8];
+    if ((ssidLen > 32U) || (passLen > 64U) || (bleLen > 20U))
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    (void)memset(outCfg, 0, sizeof(*outCfg));
+    outCfg->desiredCfgSeq = ReadU32Le(&rxBuf[0]);
+    outCfg->flags         = rxBuf[4];
+    outCfg->wifiMode      = rxBuf[5];
+    outCfg->ssidLen       = ssidLen;
+    outCfg->passLen       = passLen;
+    outCfg->bleNameLen    = bleLen;
+    if (ssidLen > 0U)
+    {
+        (void)memcpy(outCfg->ssid, &rxBuf[9], ssidLen);
+    }
+    if (passLen > 0U)
+    {
+        (void)memcpy(outCfg->pass, &rxBuf[41], passLen);
+    }
+    if (bleLen > 0U)
+    {
+        (void)memcpy(outCfg->bleName, &rxBuf[105], bleLen);
+    }
+
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_PushWirelessDevices(uint8_t kind,
+                                                const EspWirelessDev_t *devs,
+                                                uint8_t total)
+{
+    uint8_t txBuf[ESP_MAX_PAYLOAD];
+    uint16_t gotLen = 0U;
+    uint8_t offset = 0U;
+
+    if ((kind > ESP_CLIENT_WL_KIND_BLE) ||
+        (total > ESP_CLIENT_WIRELESS_MAX_DEVS) ||
+        ((total > 0U) && (devs == NULL)))
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    if (total == 0U)
+    {
+        txBuf[0] = kind;
+        txBuf[1] = 0U;
+        txBuf[2] = 0U;
+        txBuf[3] = 0U;
+        return Exchange((uint8_t)ESP_CMD_WIRELESS_DEVICES,
+                        txBuf,
+                        ESP_CLIENT_WIRELESS_DEV_HDR_LEN,
+                        NULL,
+                        0U,
+                        &gotLen);
+    }
+
+    while (offset < total)
+    {
+        uint8_t rem = (uint8_t)(total - offset);
+        uint8_t count = (rem > ESP_CLIENT_WIRELESS_DEV_PER_PKT)
+                            ? ESP_CLIENT_WIRELESS_DEV_PER_PKT
+                            : rem;
+        uint16_t payloadLen = (uint16_t)(ESP_CLIENT_WIRELESS_DEV_HDR_LEN +
+                                         ((uint16_t)count * ESP_CLIENT_WIRELESS_DEV_ENT_LEN));
+        EspClientResult_t res;
+
+        txBuf[0] = kind;
+        txBuf[1] = total;
+        txBuf[2] = offset;
+        txBuf[3] = count;
+
+        for (uint8_t i = 0U; i < count; i++)
+        {
+            uint16_t base = (uint16_t)(ESP_CLIENT_WIRELESS_DEV_HDR_LEN +
+                                       ((uint16_t)i * ESP_CLIENT_WIRELESS_DEV_ENT_LEN));
+            const EspWirelessDev_t *src = &devs[offset + i];
+
+            (void)memcpy(&txBuf[base + 0U], src->mac, 6U);
+            (void)memcpy(&txBuf[base + 6U], src->ip, 4U);
+            txBuf[base + 10U] = (uint8_t)src->rssi;
+            txBuf[base + 11U] = src->flags;
+            (void)memset(&txBuf[base + 12U], 0, 28U);
+            size_t nameLen = strnlen(src->name, 27U);
+            if (nameLen > 0U)
+            {
+                (void)memcpy(&txBuf[base + 12U], src->name, nameLen);
+            }
+        }
+
+        res = Exchange((uint8_t)ESP_CMD_WIRELESS_DEVICES,
+                       txBuf,
+                       payloadLen,
+                       NULL,
+                       0U,
+                       &gotLen);
+        if (res != ESP_CLI_OK)
+        {
+            return res;
+        }
+
+        offset = (uint8_t)(offset + count);
+    }
+
+    return ESP_CLI_OK;
+}

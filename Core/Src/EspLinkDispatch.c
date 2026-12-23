@@ -31,6 +31,29 @@ static uint16_t ReadU16LE(const uint8_t *src)
     return (uint16_t)((uint16_t)src[0] | ((uint16_t)src[1] << 8U));
 }
 
+static uint32_t ReadU32LE(const uint8_t *src)
+{
+    return ((uint32_t)src[0]) |
+           ((uint32_t)src[1] << 8U) |
+           ((uint32_t)src[2] << 16U) |
+           ((uint32_t)src[3] << 24U);
+}
+
+#define ESP_WIRELESS_SYNC_REQ_LEN     (20U)
+#define ESP_WIRELESS_SYNC_RSP_LEN     (126U)
+#define ESP_WIRELESS_DEV_HDR_LEN      (4U)
+#define ESP_WIRELESS_DEV_ENTRY_LEN    (40U)
+#define ESP_WIRELESS_DEV_MAX_PER_PKT  (6U)
+
+static uint32_t            s_wirelessCfgSeq = 1U;
+static bool                s_wirelessRtValid = false;
+static uint32_t            s_lastWirelessRxTick = 0U;
+static EspWirelessRuntime_t s_wirelessRt;
+static EspWirelessDevice_t s_wifiDevices[ESP_WIRELESS_MAX_DEVICES];
+static uint8_t             s_wifiDeviceCount = 0U;
+static EspWirelessDevice_t s_bleDevices[ESP_WIRELESS_MAX_DEVICES];
+static uint8_t             s_bleDeviceCount = 0U;
+
 static void HandlePing(const EspFrameHdr_t *reqHdr,
                        const uint8_t *reqPayload,
                        EspFrameHdr_t *rspHdr,
@@ -441,6 +464,192 @@ static void HandleGetLastCustomRsp(const EspFrameHdr_t *reqHdr,
     rspHdr->payloadLen = (uint16_t)(3U + rspLen);
 }
 
+static void HandleWirelessSync(const EspFrameHdr_t *reqHdr,
+                               const uint8_t *reqPayload,
+                               EspFrameHdr_t *rspHdr,
+                               uint8_t *rspPayload,
+                               uint16_t rspCap)
+{
+    WirelessConfig_t wcfg;
+    uint8_t flags;
+    uint8_t rspFlags = 0U;
+    size_t ssidLen;
+    size_t passLen;
+    size_t bleLen;
+
+    if ((reqPayload == NULL) || (reqHdr->payloadLen != ESP_WIRELESS_SYNC_REQ_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    if ((rspPayload == NULL) || (rspCap < ESP_WIRELESS_SYNC_RSP_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    flags = reqPayload[0];
+    s_wirelessRt.wifiUp        = ((flags & ESP_WIRELESS_FLAG_WIFI_UP) != 0U);
+    s_wirelessRt.bleUp         = ((flags & ESP_WIRELESS_FLAG_BLE_UP) != 0U);
+    s_wirelessRt.staConnected  = ((flags & ESP_WIRELESS_FLAG_STA_CONN) != 0U);
+    s_wirelessRt.wifiClients   = reqPayload[1];
+    s_wirelessRt.bleClients    = reqPayload[2];
+    s_wirelessRt.lastErr       = reqPayload[3];
+    s_wirelessRt.appliedCfgSeq = ReadU32LE(&reqPayload[4]);
+    memcpy(s_wirelessRt.ownIp, &reqPayload[8], 4U);
+    memcpy(s_wirelessRt.ownMac, &reqPayload[12], 6U);
+
+    s_lastWirelessRxTick = HAL_GetTick();
+    s_wirelessRt.lastRxTick = s_lastWirelessRxTick;
+    s_wirelessRt.desiredCfgSeq = s_wirelessCfgSeq;
+    s_wirelessRtValid = true;
+    s_wirelessRt.online = true;
+
+    memset(&wcfg, 0, sizeof(wcfg));
+    if (!AppConfig_GetWireless(&wcfg))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_INTERNAL;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    if (wcfg.wifiEnabled)
+    {
+        rspFlags |= (1U << 0);
+    }
+    if (wcfg.bleEnabled)
+    {
+        rspFlags |= (1U << 1);
+    }
+
+    ssidLen = strnlen(wcfg.wifiSsid, 32U);
+    passLen = strnlen(wcfg.wifiPass, 64U);
+    bleLen  = strnlen(wcfg.bleName, 20U);
+
+    memset(rspPayload, 0, ESP_WIRELESS_SYNC_RSP_LEN);
+    WriteU32LE(&rspPayload[0], s_wirelessCfgSeq);
+    rspPayload[4] = rspFlags;
+    rspPayload[5] = wcfg.wifiMode;
+    rspPayload[6] = (uint8_t)ssidLen;
+    rspPayload[7] = (uint8_t)passLen;
+    rspPayload[8] = (uint8_t)bleLen;
+    if (ssidLen > 0U)
+    {
+        memcpy(&rspPayload[9], wcfg.wifiSsid, ssidLen);
+    }
+    if (passLen > 0U)
+    {
+        memcpy(&rspPayload[41], wcfg.wifiPass, passLen);
+    }
+    if (bleLen > 0U)
+    {
+        memcpy(&rspPayload[105], wcfg.bleName, bleLen);
+    }
+
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = ESP_WIRELESS_SYNC_RSP_LEN;
+}
+
+static void HandleWirelessDevices(const EspFrameHdr_t *reqHdr,
+                                  const uint8_t *reqPayload,
+                                  EspFrameHdr_t *rspHdr)
+{
+    uint8_t kind;
+    uint8_t total;
+    uint8_t offset;
+    uint8_t count;
+    EspWirelessDevice_t *dstList;
+    uint8_t *dstCount;
+    uint16_t expectedLen;
+
+    if ((reqPayload == NULL) || (reqHdr->payloadLen < ESP_WIRELESS_DEV_HDR_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    kind   = reqPayload[0];
+    total  = reqPayload[1];
+    offset = reqPayload[2];
+    count  = reqPayload[3];
+
+    if ((kind > ESP_WIRELESS_KIND_BLE) ||
+        (total > ESP_WIRELESS_MAX_DEVICES) ||
+        (count > ESP_WIRELESS_DEV_MAX_PER_PKT))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    if ((offset > total) || ((uint16_t)offset + (uint16_t)count > (uint16_t)total))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    expectedLen = (uint16_t)(ESP_WIRELESS_DEV_HDR_LEN +
+                             ((uint16_t)count * ESP_WIRELESS_DEV_ENTRY_LEN));
+    if (reqHdr->payloadLen != expectedLen)
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        rspHdr->payloadLen = 0U;
+        return;
+    }
+
+    if (kind == ESP_WIRELESS_KIND_WIFI)
+    {
+        dstList  = s_wifiDevices;
+        dstCount = &s_wifiDeviceCount;
+    }
+    else
+    {
+        dstList  = s_bleDevices;
+        dstCount = &s_bleDeviceCount;
+    }
+
+    if (total == 0U)
+    {
+        memset(dstList, 0, sizeof(EspWirelessDevice_t) * ESP_WIRELESS_MAX_DEVICES);
+        *dstCount = 0U;
+    }
+    else
+    {
+        for (uint8_t i = 0U; i < count; i++)
+        {
+            uint16_t base = (uint16_t)(ESP_WIRELESS_DEV_HDR_LEN +
+                                       ((uint16_t)i * ESP_WIRELESS_DEV_ENTRY_LEN));
+            EspWirelessDevice_t *ent = &dstList[offset + i];
+
+            memcpy(ent->mac, &reqPayload[base + 0U], 6U);
+            memcpy(ent->ip, &reqPayload[base + 6U], 4U);
+            ent->rssi  = (int8_t)reqPayload[base + 10U];
+            ent->flags = reqPayload[base + 11U];
+            memcpy(ent->name, &reqPayload[base + 12U], sizeof(ent->name) - 1U);
+            ent->name[sizeof(ent->name) - 1U] = '\0';
+        }
+        *dstCount = total;
+        if (total < ESP_WIRELESS_MAX_DEVICES)
+        {
+            memset(&dstList[total], 0,
+                   sizeof(EspWirelessDevice_t) * (ESP_WIRELESS_MAX_DEVICES - total));
+        }
+    }
+
+    s_lastWirelessRxTick = HAL_GetTick();
+    s_wirelessRt.lastRxTick = s_lastWirelessRxTick;
+    s_wirelessRtValid = true;
+    s_wirelessRt.online = true;
+
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = 0U;
+}
+
 void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
                           const uint8_t *reqPayload,
                           EspFrameHdr_t *rspHdr,
@@ -525,8 +734,74 @@ void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
             rspHdr->status = (uint8_t)ESP_ST_OK;
             break;
 
+        case ESP_CMD_WIRELESS_SYNC:
+            HandleWirelessSync(reqHdr, reqPayload, rspHdr, rspPayload, rspCap);
+            break;
+
+        case ESP_CMD_WIRELESS_DEVICES:
+            HandleWirelessDevices(reqHdr, reqPayload, rspHdr);
+            break;
+
         default:
             rspHdr->status = (uint8_t)ESP_ST_ERR_UNSUPPORTED;
             break;
     }
+}
+
+void EspLinkDispatch_NotifyWirelessCfgChanged(void)
+{
+    s_wirelessCfgSeq++;
+    if (s_wirelessCfgSeq == 0U)
+    {
+        s_wirelessCfgSeq = 1U;
+    }
+    s_wirelessRt.desiredCfgSeq = s_wirelessCfgSeq;
+}
+
+void EspLinkDispatch_GetWirelessRuntime(EspWirelessRuntime_t *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+
+    *out = s_wirelessRt;
+    out->desiredCfgSeq = s_wirelessCfgSeq;
+    out->online = s_wirelessRtValid &&
+                  ((HAL_GetTick() - s_lastWirelessRxTick) <= ESP_WIRELESS_STALE_MS);
+}
+
+uint8_t EspLinkDispatch_GetWirelessDevices(uint8_t kind,
+                                           EspWirelessDevice_t *outBuf,
+                                           uint8_t maxCount)
+{
+    const EspWirelessDevice_t *srcList;
+    uint8_t total;
+    uint8_t toCopy;
+
+    if (kind == ESP_WIRELESS_KIND_WIFI)
+    {
+        srcList = s_wifiDevices;
+        total   = s_wifiDeviceCount;
+    }
+    else if (kind == ESP_WIRELESS_KIND_BLE)
+    {
+        srcList = s_bleDevices;
+        total   = s_bleDeviceCount;
+    }
+    else
+    {
+        return 0U;
+    }
+
+    if ((outBuf != NULL) && (maxCount > 0U))
+    {
+        toCopy = (total < maxCount) ? total : maxCount;
+        if (toCopy > 0U)
+        {
+            memcpy(outBuf, srcList, sizeof(EspWirelessDevice_t) * toCopy);
+        }
+    }
+
+    return total;
 }

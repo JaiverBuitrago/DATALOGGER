@@ -5,6 +5,7 @@
 #include "AppCore.h"
 #include "DriverCatalog.h"
 #include "EspLink.h"
+#include "EspLinkDispatch.h"
 #include "PortManager.h"
 
 #include <ctype.h>
@@ -174,7 +175,264 @@ static void Cli_CmdHelp(void)
     printf("  cfg load                      - Reload config from NVM and apply\r\n");
     printf("  cfg reset                     - Reset defaults, save to NVM and apply\r\n");
     printf("  acq run | acq pause           - Start or pause acquisition\r\n");
+    printf("  wifi <status|on|off|mode|ssid|pass|devices> - WiFi config\r\n");
+    printf("  ble <status|on|off|name|devices>            - BLE config\r\n");
     printf("  esplink status|reset|selftest - ESP32 SPI4 link diagnostics\r\n");
+}
+
+static const char *Cli_WifiModeName(uint8_t mode)
+{
+    switch (mode)
+    {
+        case WIFI_MODE_AP:     return "ap";
+        case WIFI_MODE_STA:    return "sta";
+        case WIFI_MODE_AP_STA: return "apsta";
+        default:               return "?";
+    }
+}
+
+static void Cli_CmdWifi(int argc, char **argv)
+{
+    WirelessConfig_t w;
+    if (!AppConfig_GetWireless(&w))
+    {
+        printf("[CLI] ERR cannot read wireless config\r\n");
+        return;
+    }
+
+    if (argc < 2)
+    {
+        printf("[CLI] ERR usage: wifi <status|on|off|mode ap|sta|apsta|ssid <s>|pass <p>|devices>\r\n");
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "status"))
+    {
+        EspWirelessRuntime_t rt;
+        size_t passLen = strlen(w.wifiPass);
+        EspLinkDispatch_GetWirelessRuntime(&rt);
+        printf("[CLI] wifi=%s mode=%s ssid=%s passLen=%u link=%s up=%s sta=%s clients=%u ip=%u.%u.%u.%u mac=%02X:%02X:%02X:%02X:%02X:%02X seq=%lu/%lu err=%u\r\n",
+               w.wifiEnabled ? "ON" : "OFF",
+               Cli_WifiModeName(w.wifiMode),
+               w.wifiSsid,
+               (unsigned int)passLen,
+               rt.online ? "ONLINE" : "OFFLINE",
+               rt.wifiUp ? "YES" : "NO",
+               rt.staConnected ? "YES" : "NO",
+               (unsigned int)rt.wifiClients,
+               (unsigned int)rt.ownIp[0], (unsigned int)rt.ownIp[1],
+               (unsigned int)rt.ownIp[2], (unsigned int)rt.ownIp[3],
+               (unsigned int)rt.ownMac[0], (unsigned int)rt.ownMac[1],
+               (unsigned int)rt.ownMac[2], (unsigned int)rt.ownMac[3],
+               (unsigned int)rt.ownMac[4], (unsigned int)rt.ownMac[5],
+               (unsigned long)rt.appliedCfgSeq,
+               (unsigned long)rt.desiredCfgSeq,
+               (unsigned int)rt.lastErr);
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "devices"))
+    {
+        EspWirelessDevice_t devs[ESP_WIRELESS_MAX_DEVICES];
+        EspWirelessRuntime_t rt;
+        uint8_t n;
+        EspLinkDispatch_GetWirelessRuntime(&rt);
+        if (!rt.online)
+        {
+            printf("[CLI] wifi devices: ESP link offline\r\n");
+            return;
+        }
+        n = EspLinkDispatch_GetWirelessDevices(ESP_WIRELESS_KIND_WIFI, devs, ESP_WIRELESS_MAX_DEVICES);
+        printf("[CLI] wifi devices (%u):\r\n", (unsigned int)n);
+        for (uint8_t i = 0U; i < n; i++)
+        {
+            printf("  [%u] mac=%02X:%02X:%02X:%02X:%02X:%02X ip=%u.%u.%u.%u rssi=%d name=%s\r\n",
+                   (unsigned int)i,
+                   (unsigned int)devs[i].mac[0], (unsigned int)devs[i].mac[1],
+                   (unsigned int)devs[i].mac[2], (unsigned int)devs[i].mac[3],
+                   (unsigned int)devs[i].mac[4], (unsigned int)devs[i].mac[5],
+                   (unsigned int)devs[i].ip[0], (unsigned int)devs[i].ip[1],
+                   (unsigned int)devs[i].ip[2], (unsigned int)devs[i].ip[3],
+                   (int)devs[i].rssi,
+                   devs[i].name);
+        }
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "on") || Cli_StrCaseEq(argv[1], "off"))
+    {
+        w.wifiEnabled = Cli_StrCaseEq(argv[1], "on");
+    }
+    else if (Cli_StrCaseEq(argv[1], "mode"))
+    {
+        if (argc < 3)
+        {
+            printf("[CLI] ERR usage: wifi mode <ap|sta|apsta>\r\n");
+            return;
+        }
+        if (Cli_StrCaseEq(argv[2], "ap"))
+        {
+            w.wifiMode = (uint8_t)WIFI_MODE_AP;
+        }
+        else if (Cli_StrCaseEq(argv[2], "sta"))
+        {
+            w.wifiMode = (uint8_t)WIFI_MODE_STA;
+        }
+        else if (Cli_StrCaseEq(argv[2], "apsta"))
+        {
+            w.wifiMode = (uint8_t)WIFI_MODE_AP_STA;
+        }
+        else
+        {
+            printf("[CLI] ERR invalid wifi mode '%s' (use ap|sta|apsta)\r\n", argv[2]);
+            return;
+        }
+    }
+    else if (Cli_StrCaseEq(argv[1], "ssid"))
+    {
+        if (argc < 3)
+        {
+            printf("[CLI] ERR usage: wifi ssid <s>\r\n");
+            return;
+        }
+        size_t len = strlen(argv[2]);
+        if ((len == 0U) || (len >= sizeof(w.wifiSsid)))
+        {
+            printf("[CLI] ERR ssid length must be 1..%u\r\n", (unsigned int)(sizeof(w.wifiSsid) - 1U));
+            return;
+        }
+        memset(w.wifiSsid, 0, sizeof(w.wifiSsid));
+        memcpy(w.wifiSsid, argv[2], len);
+    }
+    else if (Cli_StrCaseEq(argv[1], "pass"))
+    {
+        if (argc < 3)
+        {
+            printf("[CLI] ERR usage: wifi pass <p>\r\n");
+            return;
+        }
+        size_t len = strlen(argv[2]);
+        if (((len > 0U) && (len < 8U)) || (len >= sizeof(w.wifiPass)))
+        {
+            printf("[CLI] ERR pass length must be 0 or 8..%u\r\n", (unsigned int)(sizeof(w.wifiPass) - 1U));
+            return;
+        }
+        memset(w.wifiPass, 0, sizeof(w.wifiPass));
+        memcpy(w.wifiPass, argv[2], len);
+    }
+    else
+    {
+        printf("[CLI] ERR unknown wifi subcommand '%s'\r\n", argv[1]);
+        return;
+    }
+
+    if (!AppConfig_SetWireless(&w))
+    {
+        printf("[CLI] ERR invalid wireless config\r\n");
+        return;
+    }
+
+    AppCore_ApplyConfig();
+    printf("[CLI] OK wifi=%s mode=%s ssid=%s\r\n",
+           w.wifiEnabled ? "ON" : "OFF",
+           Cli_WifiModeName(w.wifiMode),
+           w.wifiSsid);
+}
+
+static void Cli_CmdBle(int argc, char **argv)
+{
+    WirelessConfig_t w;
+    if (!AppConfig_GetWireless(&w))
+    {
+        printf("[CLI] ERR cannot read wireless config\r\n");
+        return;
+    }
+
+    if (argc < 2)
+    {
+        printf("[CLI] ERR usage: ble <status|on|off|name <n>|devices>\r\n");
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "status"))
+    {
+        EspWirelessRuntime_t rt;
+        EspLinkDispatch_GetWirelessRuntime(&rt);
+        printf("[CLI] ble=%s name=%s link=%s up=%s clients=%u seq=%lu/%lu err=%u\r\n",
+               w.bleEnabled ? "ON" : "OFF",
+               w.bleName,
+               rt.online ? "ONLINE" : "OFFLINE",
+               rt.bleUp ? "YES" : "NO",
+               (unsigned int)rt.bleClients,
+               (unsigned long)rt.appliedCfgSeq,
+               (unsigned long)rt.desiredCfgSeq,
+               (unsigned int)rt.lastErr);
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "devices"))
+    {
+        EspWirelessDevice_t devs[ESP_WIRELESS_MAX_DEVICES];
+        EspWirelessRuntime_t rt;
+        uint8_t n;
+        EspLinkDispatch_GetWirelessRuntime(&rt);
+        if (!rt.online)
+        {
+            printf("[CLI] ble devices: ESP link offline\r\n");
+            return;
+        }
+        n = EspLinkDispatch_GetWirelessDevices(ESP_WIRELESS_KIND_BLE, devs, ESP_WIRELESS_MAX_DEVICES);
+        printf("[CLI] ble devices (%u):\r\n", (unsigned int)n);
+        for (uint8_t i = 0U; i < n; i++)
+        {
+            printf("  [%u] mac=%02X:%02X:%02X:%02X:%02X:%02X rssi=%d flags=0x%02X name=%s\r\n",
+                   (unsigned int)i,
+                   (unsigned int)devs[i].mac[0], (unsigned int)devs[i].mac[1],
+                   (unsigned int)devs[i].mac[2], (unsigned int)devs[i].mac[3],
+                   (unsigned int)devs[i].mac[4], (unsigned int)devs[i].mac[5],
+                   (int)devs[i].rssi,
+                   (unsigned int)devs[i].flags,
+                   devs[i].name);
+        }
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "on") || Cli_StrCaseEq(argv[1], "off"))
+    {
+        w.bleEnabled = Cli_StrCaseEq(argv[1], "on");
+    }
+    else if (Cli_StrCaseEq(argv[1], "name"))
+    {
+        if (argc < 3)
+        {
+            printf("[CLI] ERR usage: ble name <n>\r\n");
+            return;
+        }
+        size_t len = strlen(argv[2]);
+        if ((len == 0U) || (len >= sizeof(w.bleName)))
+        {
+            printf("[CLI] ERR ble name length must be 1..%u\r\n", (unsigned int)(sizeof(w.bleName) - 1U));
+            return;
+        }
+        memset(w.bleName, 0, sizeof(w.bleName));
+        memcpy(w.bleName, argv[2], len);
+    }
+    else
+    {
+        printf("[CLI] ERR unknown ble subcommand '%s'\r\n", argv[1]);
+        return;
+    }
+
+    if (!AppConfig_SetWireless(&w))
+    {
+        printf("[CLI] ERR invalid wireless config\r\n");
+        return;
+    }
+
+    AppCore_ApplyConfig();
+    printf("[CLI] OK ble=%s name=%s\r\n",
+           w.bleEnabled ? "ON" : "OFF",
+           w.bleName);
 }
 
 static void Cli_CmdStatus(void)
@@ -644,6 +902,14 @@ static void Cli_ExecuteLine(char *line)
         {
             printf("[CLI] ERR unknown acq subcommand '%s'\r\n", argv[1]);
         }
+    }
+    else if (Cli_StrCaseEq(argv[0], "wifi"))
+    {
+        Cli_CmdWifi(argc, argv);
+    }
+    else if (Cli_StrCaseEq(argv[0], "ble"))
+    {
+        Cli_CmdBle(argc, argv);
     }
     else if (Cli_StrCaseEq(argv[0], "esplink"))
     {

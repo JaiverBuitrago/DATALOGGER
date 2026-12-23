@@ -6,6 +6,52 @@
 
 static AppConfig_t s_appConfig;
 
+static bool AppConfig_HasNul(const char *buf, size_t cap)
+{
+    return (memchr(buf, '\0', cap) != NULL);
+}
+
+static bool AppConfig_IsWirelessValid(const WirelessConfig_t *w)
+{
+    if (w == NULL)
+    {
+        return false;
+    }
+
+    if (w->wifiMode > (uint8_t)WIFI_MODE_AP_STA)
+    {
+        return false;
+    }
+
+    if (!AppConfig_HasNul(w->wifiSsid, sizeof(w->wifiSsid)) ||
+        !AppConfig_HasNul(w->wifiPass, sizeof(w->wifiPass)) ||
+        !AppConfig_HasNul(w->bleName, sizeof(w->bleName)))
+    {
+        return false;
+    }
+
+    size_t ssidLen = strlen(w->wifiSsid);
+    size_t passLen = strlen(w->wifiPass);
+    size_t bleLen  = strlen(w->bleName);
+
+    if (ssidLen == 0U)
+    {
+        return false;
+    }
+
+    if ((passLen > 0U) && (passLen < 8U))
+    {
+        return false;
+    }
+
+    if (bleLen == 0U)
+    {
+        return false;
+    }
+
+    return true;
+}
+
 static bool AppConfig_IsValid(const AppConfig_t *cfg)
 {
     if (cfg == NULL)
@@ -29,7 +75,7 @@ static bool AppConfig_IsValid(const AppConfig_t *cfg)
         }
     }
 
-    return true;
+    return AppConfig_IsWirelessValid(&cfg->wireless);
 }
 
 void AppConfig_Init(void)
@@ -38,6 +84,22 @@ void AppConfig_Init(void)
     {
         AppConfig_LoadDefaults();
     }
+}
+
+void AppConfig_InitWirelessDefaults(WirelessConfig_t *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+
+    memset(out, 0, sizeof(*out));
+    out->wifiEnabled = false;
+    out->wifiMode    = (uint8_t)WIFI_MODE_AP;
+    strncpy(out->wifiSsid, "DATALOGGER-AP", sizeof(out->wifiSsid) - 1U);
+    strncpy(out->wifiPass, "Datalogger123", sizeof(out->wifiPass) - 1U);
+    out->bleEnabled  = false;
+    strncpy(out->bleName, "DATALOGGER-BLE", sizeof(out->bleName) - 1U);
 }
 
 void AppConfig_LoadDefaults(void)
@@ -92,6 +154,8 @@ void AppConfig_LoadDefaults(void)
     s_appConfig.ethNet.mac[3]     = 0x00U;
     s_appConfig.ethNet.mac[4]     = 0x00U;
     s_appConfig.ethNet.mac[5]     = 0x01U;
+
+    AppConfig_InitWirelessDefaults(&s_appConfig.wireless);
 }
 
 const AppConfig_t *AppConfig_Get(void)
@@ -157,6 +221,28 @@ bool AppConfig_SetPort(PortIndex_t port, const AppPortConfig_t *cfg)
     }
 
     s_appConfig.ports[port] = *cfg;
+    return true;
+}
+
+bool AppConfig_GetWireless(WirelessConfig_t *out)
+{
+    if (out == NULL)
+    {
+        return false;
+    }
+
+    *out = s_appConfig.wireless;
+    return true;
+}
+
+bool AppConfig_SetWireless(const WirelessConfig_t *cfg)
+{
+    if (!AppConfig_IsWirelessValid(cfg))
+    {
+        return false;
+    }
+
+    s_appConfig.wireless = *cfg;
     return true;
 }
 

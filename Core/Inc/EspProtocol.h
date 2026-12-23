@@ -78,7 +78,9 @@ typedef enum
     ESP_CMD_LIST_DRIVERS        = 0x0AU,
     ESP_CMD_PORT_CUSTOM_CMD     = 0x10U,
     ESP_CMD_GET_LAST_CUSTOM_RSP = 0x11U,
-    ESP_CMD_CLEAR_ALARMS        = 0x12U
+    ESP_CMD_CLEAR_ALARMS        = 0x12U,
+    ESP_CMD_WIRELESS_SYNC       = 0x20U,
+    ESP_CMD_WIRELESS_DEVICES    = 0x21U
 } EspCmdId_t;
 
 typedef enum
