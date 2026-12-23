@@ -1,4 +1,5 @@
 #include "wireless_mgr.h"
+#include "web_server.h"
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -7,6 +8,7 @@
 #include <BLEUtils.h>
 #include <esp_wifi.h>
 #include <esp_netif.h>
+#include <esp_gap_ble_api.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -134,10 +136,14 @@ static DataloggerBleCallbacks s_bleCallbacks;
 
 static void StopWifi(void)
 {
+    WebServer_Stop();
     WiFi.softAPdisconnect(true);
-    WiFi.disconnect(true);
+    WiFi.disconnect(true, true);
     WiFi.mode(WIFI_OFF);
     s_wifiUp = false;
+    s_curWifiMode = WL_MODE_AP;
+    memset(s_wifiCurSsid, 0, sizeof(s_wifiCurSsid));
+    memset(s_wifiCurPass, 0, sizeof(s_wifiCurPass));
 }
 
 static bool ApplyWifi(const EspWirelessCfgRsp_t *cfg)
@@ -198,6 +204,7 @@ static bool ApplyWifi(const EspWirelessCfgRsp_t *cfg)
         strncpy(s_wifiCurPass, pass, sizeof(s_wifiCurPass) - 1U);
     }
     s_wifiUp = true;
+    WebServer_Start();
     return true;
 }
 
@@ -208,14 +215,65 @@ static bool ApplyBle(const EspWirelessCfgRsp_t *cfg)
 
     if (!wantBle)
     {
-        if (s_bleInited && s_bleUp)
+        if (s_bleInited)
         {
-            BLEAdvertising *adv = BLEDevice::getAdvertising();
-            if (adv != NULL)
+            uint16_t connIds[ESP_CLIENT_WIRELESS_MAX_DEVS];
+            uint8_t connCount = 0U;
+
+            portENTER_CRITICAL(&s_bleMux);
+            for (uint8_t i = 0U; i < ESP_CLIENT_WIRELESS_MAX_DEVS; i++)
             {
-                adv->stop();
+                if (s_blePeers[i].used)
+                {
+                    connIds[connCount++] = s_blePeers[i].connId;
+                }
+            }
+            memset(s_blePeers, 0, sizeof(s_blePeers));
+            portEXIT_CRITICAL(&s_bleMux);
+
+            if (s_bleServer != NULL)
+            {
+                for (uint8_t i = 0U; i < connCount; i++)
+                {
+                    s_bleServer->disconnect(connIds[i]);
+                }
+            }
+
+            if (s_bleUp)
+            {
+                BLEAdvertising *adv = BLEDevice::getAdvertising();
+                if (adv != NULL)
+                {
+                    adv->stop();
+                }
+            }
+
+            /* Defensively remove any Bluedroid BLE bonded devices (zero heap) */
+            for (uint8_t pass = 0U; pass < 4U; pass++)
+            {
+                int bondCount = esp_ble_get_bond_device_num();
+                if (bondCount <= 0)
+                {
+                    break;
+                }
+                esp_ble_bond_dev_t bonds[8];
+                int toRead = (bondCount > 8) ? 8 : bondCount;
+                if (esp_ble_get_bond_device_list(&toRead, bonds) != ESP_OK)
+                {
+                    break;
+                }
+                for (int i = 0; i < toRead; i++)
+                {
+                    (void)esp_ble_remove_bond_device(bonds[i].bd_addr);
+                }
             }
         }
+        else
+        {
+            memset(s_blePeers, 0, sizeof(s_blePeers));
+        }
+
+        memset(s_bleCurName, 0, sizeof(s_bleCurName));
         s_bleUp = false;
         s_bleNeedRestartAdv = false;
         return true;
@@ -274,6 +332,7 @@ static bool ApplyBle(const EspWirelessCfgRsp_t *cfg)
 
 void WirelessMgr_Init(void)
 {
+    WiFi.persistent(false);
     s_appliedSeq = 0U;
     s_wifiUp = false;
     s_bleUp = false;
@@ -287,6 +346,40 @@ void WirelessMgr_Init(void)
     memset(s_blePeers, 0, sizeof(s_blePeers));
 }
 
+static bool IsConfigDifferent(const EspWirelessCfgRsp_t *cfg)
+{
+    bool wantWifi = ((cfg->flags & ESP_CLIENT_WL_CFG_WIFI_EN) != 0U);
+    bool wantBle  = ((cfg->flags & ESP_CLIENT_WL_CFG_BLE_EN) != 0U);
+
+    if ((wantWifi != s_wifiUp) || (wantBle != s_bleUp))
+    {
+        return true;
+    }
+
+    if (wantWifi)
+    {
+        const char *ssid = (cfg->ssidLen > 0U) ? cfg->ssid : "DATALOGGER_ESP32";
+        const char *pass = (cfg->passLen >= 8U) ? cfg->pass : "";
+        if ((cfg->wifiMode != s_curWifiMode) ||
+            (strncmp(s_wifiCurSsid, ssid, sizeof(s_wifiCurSsid) - 1U) != 0) ||
+            (strncmp(s_wifiCurPass, pass, sizeof(s_wifiCurPass) - 1U) != 0))
+        {
+            return true;
+        }
+    }
+
+    if (wantBle)
+    {
+        const char *name = (cfg->bleNameLen > 0U) ? cfg->bleName : "DATALOGGER";
+        if (strncmp(s_bleCurName, name, sizeof(s_bleCurName) - 1U) != 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 void WirelessMgr_ApplyConfig(const EspWirelessCfgRsp_t *cfg)
 {
     if (cfg == NULL)
@@ -294,7 +387,8 @@ void WirelessMgr_ApplyConfig(const EspWirelessCfgRsp_t *cfg)
         return;
     }
 
-    if (cfg->desiredCfgSeq == s_appliedSeq)
+    if ((cfg->desiredCfgSeq == s_appliedSeq) &&
+        ((s_lastErr != WL_ERR_NONE) || !IsConfigDifferent(cfg)))
     {
         return;
     }

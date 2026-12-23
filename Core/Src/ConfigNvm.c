@@ -261,7 +261,30 @@ bool ConfigNvm_Save(const AppConfig_t *cfg)
     (void)HAL_FLASH_Lock();
     (void)HAL_ICACHE_Invalidate();
 
-    return (memcmp((const void *)(uintptr_t)targetAddr, &rec, sizeof(ConfigNvmRecord_t)) == 0);
+    bool ok = (memcmp((const void *)(uintptr_t)targetAddr, &rec, sizeof(ConfigNvmRecord_t)) == 0);
+    if (!ok)
+    {
+        return false;
+    }
+
+    uint32_t staleSector = (targetSector == CONFIG_NVM_SECTOR_A)
+                               ? CONFIG_NVM_SECTOR_B
+                               : CONFIG_NVM_SECTOR_A;
+    if (HAL_FLASH_Unlock() == HAL_OK)
+    {
+        __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_ALL_ERRORS);
+        FLASH_EraseInitTypeDef staleErase = {0};
+        uint32_t staleErr = 0U;
+        staleErase.TypeErase = FLASH_TYPEERASE_SECTORS;
+        staleErase.Banks     = FLASH_BANK_2;
+        staleErase.Sector    = staleSector;
+        staleErase.NbSectors = 1U;
+        (void)HAL_FLASHEx_Erase(&staleErase, &staleErr);
+        (void)HAL_FLASH_Lock();
+        (void)HAL_ICACHE_Invalidate();
+    }
+
+    return true;
 }
 
 bool ConfigNvm_EraseAll(void)

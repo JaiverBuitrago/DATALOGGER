@@ -80,7 +80,10 @@ typedef enum
     ESP_CMD_GET_LAST_CUSTOM_RSP = 0x11U,
     ESP_CMD_CLEAR_ALARMS        = 0x12U,
     ESP_CMD_WIRELESS_SYNC       = 0x20U,
-    ESP_CMD_WIRELESS_DEVICES    = 0x21U
+    ESP_CMD_WIRELESS_DEVICES    = 0x21U,
+    ESP_CMD_GET_RTC             = 0x22U,
+    ESP_CMD_SET_RTC             = 0x23U,
+    ESP_CMD_SET_WIRELESS_CONFIG = 0x24U
 } EspCmdId_t;
 
 typedef enum

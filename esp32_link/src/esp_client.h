@@ -222,12 +222,90 @@ EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out);
 EspClientResult_t EspClient_WirelessSync(const EspWirelessSyncReq_t *req,
                                          EspWirelessCfgRsp_t *outCfg);
 
+/* RTC & Wireless Set payload lengths (ESP_CMD_GET_RTC / SET_RTC / SET_WIRELESS_CONFIG). */
+#define ESP_CLIENT_RTC_GET_RX_LEN      (8U)
+#define ESP_CLIENT_RTC_SET_TX_LEN      (8U)
+#define ESP_CLIENT_RTC_SET_RX_LEN      (1U)
+#define ESP_CLIENT_WIRELESS_SET_TX_LEN (122U)
+#define ESP_CLIENT_WIRELESS_SET_RX_LEN (4U)
+
+typedef struct
+{
+    uint16_t year;
+    uint8_t  month;
+    uint8_t  day;
+    uint8_t  hours;
+    uint8_t  minutes;
+    uint8_t  seconds;
+    uint8_t  dayOfWeek;
+    uint8_t  valid;
+} EspRtcDateTime_t;
+
+typedef struct
+{
+    uint8_t flags;
+    uint8_t wifiMode;
+    uint8_t ssidLen;
+    uint8_t passLen;
+    uint8_t bleNameLen;
+    char    ssid[33];
+    char    pass[65];
+    char    bleName[21];
+    uint8_t saveFlag;
+} EspWirelessSetReq_t;
+
 /**
  * @brief Send ESP_CMD_WIRELESS_DEVICES chunks (up to 6 entries of 40 B per frame).
  */
 EspClientResult_t EspClient_PushWirelessDevices(uint8_t kind,
                                                 const EspWirelessDev_t *devs,
                                                 uint8_t total);
+
+/**
+ * @brief Send ESP_CMD_SET_PORT_CONFIG (7 B TX, 0 B RX).
+ */
+EspClientResult_t EspClient_SetPortConfig(const EspPortCfgEntry_t *cfg);
+
+/**
+ * @brief Send ESP_CMD_ACQ_SET (1 B TX: 0=STOP, 1=RUN; optional 1 B RX state).
+ */
+EspClientResult_t EspClient_AcqSet(bool run, uint8_t *outState);
+
+/**
+ * @brief Send ESP_CMD_CFG_SAVE (0 B TX, 0 B RX).
+ */
+EspClientResult_t EspClient_CfgSave(void);
+
+/**
+ * @brief Send ESP_CMD_CFG_LOAD (0 B TX, 0 B RX).
+ */
+EspClientResult_t EspClient_CfgLoad(void);
+
+/**
+ * @brief Send ESP_CMD_CFG_RESET (0 B TX, 0 B RX).
+ */
+EspClientResult_t EspClient_CfgReset(void);
+
+/**
+ * @brief Send ESP_CMD_CLEAR_ALARMS (0 B TX, 0 B RX).
+ */
+EspClientResult_t EspClient_ClearAlarms(void);
+
+/**
+ * @brief Send ESP_CMD_GET_RTC (0 B TX, 8 B LE RX).
+ */
+EspClientResult_t EspClient_GetRtc(EspRtcDateTime_t *out);
+
+/**
+ * @brief Send ESP_CMD_SET_RTC (8 B LE TX, 1 B RX valid flag).
+ */
+EspClientResult_t EspClient_SetRtc(const EspRtcDateTime_t *dt, uint8_t *outValid);
+
+/**
+ * @brief Send ESP_CMD_SET_WIRELESS_CONFIG (122 B TX, 4 B LE RX desiredCfgSeq).
+ */
+EspClientResult_t EspClient_SetWirelessConfig(const EspWirelessSetReq_t *req,
+                                              uint32_t *outDesiredSeq);
 
 #ifdef __cplusplus
 }

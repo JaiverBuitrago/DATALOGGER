@@ -17,6 +17,12 @@ static uint16_t ReadU16Le(const uint8_t *src)
     return (uint16_t)((uint16_t)src[0] | ((uint16_t)src[1] << 8U));
 }
 
+static void WriteU16Le(uint8_t *dst, uint16_t val)
+{
+    dst[0] = (uint8_t)(val & 0xFFU);
+    dst[1] = (uint8_t)((val >> 8U) & 0xFFU);
+}
+
 static uint32_t ReadU32Le(const uint8_t *src)
 {
     return ((uint32_t)src[0]) |
@@ -576,6 +582,236 @@ EspClientResult_t EspClient_PushWirelessDevices(uint8_t kind,
         }
 
         offset = (uint8_t)(offset + count);
+    }
+
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_SetPortConfig(const EspPortCfgEntry_t *cfg)
+{
+    uint8_t txBuf[ESP_CLIENT_PORT_CFG_LEN];
+    uint16_t gotLen = 0U;
+
+    if (cfg == NULL)
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    txBuf[0] = cfg->portIdx;
+    txBuf[1] = cfg->active;
+    txBuf[2] = cfg->driverId;
+    txBuf[3] = cfg->transportMode;
+    WriteU16Le(&txBuf[4], cfg->nodeId);
+    txBuf[6] = cfg->flags;
+
+    return Exchange((uint8_t)ESP_CMD_SET_PORT_CONFIG,
+                    txBuf,
+                    (uint16_t)sizeof(txBuf),
+                    NULL,
+                    0U,
+                    &gotLen);
+}
+
+EspClientResult_t EspClient_AcqSet(bool run, uint8_t *outState)
+{
+    uint8_t txBuf[1];
+    uint8_t rxBuf[1];
+    uint16_t gotLen = 0U;
+    EspClientResult_t res;
+
+    txBuf[0] = run ? 1U : 0U;
+    rxBuf[0] = 0U;
+
+    res = Exchange((uint8_t)ESP_CMD_ACQ_SET,
+                   txBuf,
+                   1U,
+                   rxBuf,
+                   1U,
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (outState != NULL)
+    {
+        *outState = (gotLen >= 1U) ? rxBuf[0] : txBuf[0];
+    }
+
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_CfgSave(void)
+{
+    uint16_t gotLen = 0U;
+    return Exchange((uint8_t)ESP_CMD_CFG_SAVE, NULL, 0U, NULL, 0U, &gotLen);
+}
+
+EspClientResult_t EspClient_CfgLoad(void)
+{
+    uint16_t gotLen = 0U;
+    return Exchange((uint8_t)ESP_CMD_CFG_LOAD, NULL, 0U, NULL, 0U, &gotLen);
+}
+
+EspClientResult_t EspClient_CfgReset(void)
+{
+    uint16_t gotLen = 0U;
+    return Exchange((uint8_t)ESP_CMD_CFG_RESET, NULL, 0U, NULL, 0U, &gotLen);
+}
+
+EspClientResult_t EspClient_ClearAlarms(void)
+{
+    uint16_t gotLen = 0U;
+    return Exchange((uint8_t)ESP_CMD_CLEAR_ALARMS, NULL, 0U, NULL, 0U, &gotLen);
+}
+
+EspClientResult_t EspClient_GetRtc(EspRtcDateTime_t *out)
+{
+    uint8_t rxBuf[ESP_CLIENT_RTC_GET_RX_LEN];
+    uint16_t gotLen = 0U;
+    EspClientResult_t res;
+
+    if (out == NULL)
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    (void)memset(rxBuf, 0, sizeof(rxBuf));
+    res = Exchange((uint8_t)ESP_CMD_GET_RTC,
+                   NULL,
+                   0U,
+                   rxBuf,
+                   (uint16_t)sizeof(rxBuf),
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (gotLen != ESP_CLIENT_RTC_GET_RX_LEN)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    (void)memset(out, 0, sizeof(*out));
+    out->year    = ReadU16Le(&rxBuf[0]);
+    out->month   = rxBuf[2];
+    out->day     = rxBuf[3];
+    out->hours   = rxBuf[4];
+    out->minutes = rxBuf[5];
+    out->seconds = rxBuf[6];
+    out->valid   = rxBuf[7];
+
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_SetRtc(const EspRtcDateTime_t *dt, uint8_t *outValid)
+{
+    uint8_t txBuf[ESP_CLIENT_RTC_SET_TX_LEN];
+    uint8_t rxBuf[ESP_CLIENT_RTC_SET_RX_LEN];
+    uint16_t gotLen = 0U;
+    EspClientResult_t res;
+
+    if (dt == NULL)
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    WriteU16Le(&txBuf[0], dt->year);
+    txBuf[2] = dt->month;
+    txBuf[3] = dt->day;
+    txBuf[4] = dt->hours;
+    txBuf[5] = dt->minutes;
+    txBuf[6] = dt->seconds;
+    txBuf[7] = dt->dayOfWeek;
+    rxBuf[0] = 0U;
+
+    res = Exchange((uint8_t)ESP_CMD_SET_RTC,
+                   txBuf,
+                   (uint16_t)sizeof(txBuf),
+                   rxBuf,
+                   (uint16_t)sizeof(rxBuf),
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (gotLen != ESP_CLIENT_RTC_SET_RX_LEN)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    if (outValid != NULL)
+    {
+        *outValid = rxBuf[0];
+    }
+
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_SetWirelessConfig(const EspWirelessSetReq_t *req,
+                                              uint32_t *outDesiredSeq)
+{
+    uint8_t txBuf[ESP_CLIENT_WIRELESS_SET_TX_LEN];
+    uint8_t rxBuf[ESP_CLIENT_WIRELESS_SET_RX_LEN];
+    uint16_t gotLen = 0U;
+    EspClientResult_t res;
+
+    if (req == NULL)
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    if ((req->ssidLen > 32U) || (req->passLen > 64U) || (req->bleNameLen > 20U) ||
+        (req->saveFlag > 1U))
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    (void)memset(txBuf, 0, sizeof(txBuf));
+    txBuf[0] = req->flags;
+    txBuf[1] = req->wifiMode;
+    txBuf[2] = req->ssidLen;
+    txBuf[3] = req->passLen;
+    txBuf[4] = req->bleNameLen;
+    if (req->ssidLen > 0U)
+    {
+        (void)memcpy(&txBuf[5], req->ssid, req->ssidLen);
+    }
+    if (req->passLen > 0U)
+    {
+        (void)memcpy(&txBuf[37], req->pass, req->passLen);
+    }
+    if (req->bleNameLen > 0U)
+    {
+        (void)memcpy(&txBuf[101], req->bleName, req->bleNameLen);
+    }
+    txBuf[121] = req->saveFlag;
+
+    (void)memset(rxBuf, 0, sizeof(rxBuf));
+    res = Exchange((uint8_t)ESP_CMD_SET_WIRELESS_CONFIG,
+                   txBuf,
+                   (uint16_t)sizeof(txBuf),
+                   rxBuf,
+                   (uint16_t)sizeof(rxBuf),
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (gotLen != ESP_CLIENT_WIRELESS_SET_RX_LEN)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    if (outDesiredSeq != NULL)
+    {
+        *outDesiredSeq = ReadU32Le(rxBuf);
     }
 
     return ESP_CLI_OK;

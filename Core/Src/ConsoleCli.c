@@ -873,9 +873,17 @@ static void Cli_ExecuteLine(char *line)
         }
         else if (Cli_StrCaseEq(argv[1], "reset"))
         {
-            bool saved = AppConfig_ResetToDefaultsAndSave();
-            AppCore_ApplyConfig();
-            printf("[CLI] %s\r\n", saved ? "OK defaults restored and saved" : "ERR defaults applied, save failed");
+            AppConfig_t prevCfg = *AppConfig_Get();
+            if (AppConfig_ResetToDefaultsAndSave())
+            {
+                AppCore_ApplyConfig();
+                printf("[CLI] OK defaults restored and saved\r\n");
+            }
+            else
+            {
+                *AppConfig_GetMutable() = prevCfg;
+                printf("[CLI] ERR reset failed, previous config retained\r\n");
+            }
         }
         else
         {

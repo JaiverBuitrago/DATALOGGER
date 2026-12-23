@@ -21,6 +21,7 @@
 
 #include "esp_client.h"
 #include "spi_link.h"
+#include "web_server.h"
 #include "wireless_mgr.h"
 
 #define WIRELESS_SYNC_INTERVAL_MS     (1000UL)
@@ -782,6 +783,7 @@ void setup(void)
 
     esp_err_t spiErr = SpiLink_Init();
     EspClient_Init();
+    WebServer_Init();
     WirelessMgr_Init();
 
     if (spiErr == ESP_OK)
@@ -803,4 +805,5 @@ void loop(void)
 {
     PollSerialCli();
     PollWirelessSync();
+    WebServer_Poll();
 }

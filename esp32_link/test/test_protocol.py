@@ -251,6 +251,87 @@ def test_wireless_sync_and_devices_layouts() -> None:
     _assert(st == sim.EspStatus.ERR_LEN, f"expected ERR_LEN for {over_entries} entries, got {st}")
 
 
+def test_rtc_and_set_wireless_layouts() -> None:
+    # Opcode parity with Core/Inc/EspProtocol.h
+    _assert(int(sim.EspCmdId.GET_RTC) == 0x22, "GET_RTC opcode must be 0x22")
+    _assert(int(sim.EspCmdId.SET_RTC) == 0x23, "SET_RTC opcode must be 0x23")
+    _assert(int(sim.EspCmdId.SET_WIRELESS_CONFIG) == 0x24, "SET_WIRELESS_CONFIG opcode must be 0x24")
+
+    # 0x22U GET_RTC: TX 0 B, RX 8 B LE (year u16, month, day, hours, minutes, seconds, valid)
+    st, raw_get_tx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.GET_RTC, seq=0x40),
+        b"",
+    )
+    _assert(st == sim.EspStatus.OK, "encode GET_RTC TX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_get_tx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode GET_RTC TX failed")
+    _assert(dec_hdr.payload_len == 0 and dec_payload == b"", "GET_RTC TX mismatch")
+
+    get_rx_fmt = "<HBBBBBB"
+    _assert(struct.calcsize(get_rx_fmt) == 8, "GET_RTC RX must be 8 bytes")
+    get_rx = struct.pack(get_rx_fmt, 2026, 12, 23, 21, 35, 10, 1)
+    st, raw_get_rx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.RSP, cmd_id=sim.EspCmdId.GET_RTC, seq=0x40, status=sim.EspStatus.OK),
+        get_rx,
+    )
+    _assert(st == sim.EspStatus.OK, "encode GET_RTC RX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_get_rx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode GET_RTC RX failed")
+    _assert(dec_hdr.payload_len == 8 and dec_payload == get_rx, "GET_RTC RX mismatch")
+    _assert(struct.unpack(get_rx_fmt, dec_payload) == (2026, 12, 23, 21, 35, 10, 1), "GET_RTC unpack mismatch")
+
+    # 0x23U SET_RTC: TX 8 B LE (year u16, month, day, hours, minutes, seconds, dayOfWeek), RX 1 B (valid)
+    set_tx_fmt = "<HBBBBBB"
+    _assert(struct.calcsize(set_tx_fmt) == 8, "SET_RTC TX must be 8 bytes")
+    set_tx = struct.pack(set_tx_fmt, 2026, 12, 23, 21, 35, 10, 3)
+    st, raw_set_tx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.SET_RTC, seq=0x41),
+        set_tx,
+    )
+    _assert(st == sim.EspStatus.OK, "encode SET_RTC TX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_set_tx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode SET_RTC TX failed")
+    _assert(dec_hdr.payload_len == 8 and dec_payload == set_tx, "SET_RTC TX mismatch")
+
+    set_rx = struct.pack("<B", 1)
+    st, raw_set_rx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.RSP, cmd_id=sim.EspCmdId.SET_RTC, seq=0x41, status=sim.EspStatus.OK),
+        set_rx,
+    )
+    _assert(st == sim.EspStatus.OK, "encode SET_RTC RX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_set_rx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode SET_RTC RX failed")
+    _assert(dec_hdr.payload_len == 1 and dec_payload == set_rx, "SET_RTC RX mismatch")
+
+    # 0x24U SET_WIRELESS_CONFIG: TX 122 B, RX 4 B LE (desiredCfgSeq)
+    wl_set_tx_fmt = "<BBBBB32s64s20sB"
+    _assert(struct.calcsize(wl_set_tx_fmt) == 122, "SET_WIRELESS_CONFIG TX must be 122 bytes")
+    ssid = b"DATALOGGER_AP".ljust(32, b"\x00")
+    pw = b"secret123".ljust(64, b"\x00")
+    ble = b"DL-ESP32".ljust(20, b"\x00")
+    for save_flag in (0, 1):
+        wl_tx = struct.pack(wl_set_tx_fmt, 0x03, 0, 13, 9, 8, ssid, pw, ble, save_flag)
+        st, raw_wl_tx = sim.encode_frame(
+            sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.SET_WIRELESS_CONFIG, seq=0x42 + save_flag),
+            wl_tx,
+        )
+        _assert(st == sim.EspStatus.OK, f"encode SET_WIRELESS_CONFIG TX save={save_flag} failed")
+        dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_wl_tx)
+        _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode SET_WIRELESS_CONFIG TX failed")
+        _assert(dec_hdr.payload_len == 122 and dec_payload == wl_tx, "SET_WIRELESS_CONFIG TX mismatch")
+        _assert(dec_payload[121] == save_flag, "SET_WIRELESS_CONFIG saveFlag offset mismatch")
+
+    wl_rx = struct.pack("<I", 42)
+    st, raw_wl_rx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.RSP, cmd_id=sim.EspCmdId.SET_WIRELESS_CONFIG, seq=0x43, status=sim.EspStatus.OK),
+        wl_rx,
+    )
+    _assert(st == sim.EspStatus.OK, "encode SET_WIRELESS_CONFIG RX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_wl_rx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode SET_WIRELESS_CONFIG RX failed")
+    _assert(dec_hdr.payload_len == 4 and struct.unpack("<I", dec_payload)[0] == 42, "SET_WIRELESS_CONFIG RX mismatch")
+
+
 def main() -> int:
     tests = [
         ("crc16_vector", test_crc16_vector),
@@ -261,6 +342,7 @@ def main() -> int:
         ("get_status_25b_le", test_get_status_25b_le),
         ("alarms_drivers_config_layouts", test_alarms_drivers_config_layouts),
         ("wireless_sync_and_devices_layouts", test_wireless_sync_and_devices_layouts),
+        ("rtc_and_set_wireless_layouts", test_rtc_and_set_wireless_layouts),
     ]
     for name, fn in tests:
         fn()

@@ -1,5 +1,6 @@
 #include "AppConfig.h"
 #include "ConfigNvm.h"
+#include "EspLinkDispatch.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -254,5 +255,10 @@ bool AppConfig_SaveToNvm(void)
 bool AppConfig_ResetToDefaultsAndSave(void)
 {
     AppConfig_LoadDefaults();
-    return ConfigNvm_Save(&s_appConfig);
+    bool saved = ConfigNvm_Save(&s_appConfig);
+    if (saved)
+    {
+        EspLinkDispatch_NotifyWirelessCfgChanged();
+    }
+    return saved;
 }

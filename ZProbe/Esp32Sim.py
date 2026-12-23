@@ -72,6 +72,9 @@ class EspCmdId(IntEnum):
     CLEAR_ALARMS = 0x12
     WIRELESS_SYNC = 0x20
     WIRELESS_DEVICES = 0x21
+    GET_RTC = 0x22
+    SET_RTC = 0x23
+    SET_WIRELESS_CONFIG = 0x24
 
 
 class EspStatus(IntEnum):

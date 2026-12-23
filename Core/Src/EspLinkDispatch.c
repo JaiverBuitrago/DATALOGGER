@@ -9,6 +9,7 @@
 #include "PortManager.h"
 #include "data_security.h"
 #include "main.h"
+#include "rtc_service.h"
 
 #include <string.h>
 
@@ -650,6 +651,177 @@ static void HandleWirelessDevices(const EspFrameHdr_t *reqHdr,
     rspHdr->payloadLen = 0U;
 }
 
+#define ESP_RTC_GET_RSP_LEN      (8U)
+#define ESP_RTC_SET_REQ_LEN      (8U)
+#define ESP_RTC_SET_RSP_LEN      (1U)
+#define ESP_WIRELESS_SET_REQ_LEN (122U)
+#define ESP_WIRELESS_SET_RSP_LEN (4U)
+
+static void HandleGetRtc(EspFrameHdr_t *rspHdr,
+                         uint8_t *rspPayload,
+                         uint16_t rspCap)
+{
+    DS3231_DateTime_t dt;
+    bool valid;
+
+    if ((rspPayload == NULL) || (rspCap < ESP_RTC_GET_RSP_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    RTC_Service_GetDateTime(&dt);
+    valid = RTC_Service_IsTimeValid();
+
+    WriteU16LE(&rspPayload[0], dt.year);
+    rspPayload[2] = dt.month;
+    rspPayload[3] = dt.day;
+    rspPayload[4] = dt.hours;
+    rspPayload[5] = dt.minutes;
+    rspPayload[6] = dt.seconds;
+    rspPayload[7] = valid ? 1U : 0U;
+
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = ESP_RTC_GET_RSP_LEN;
+}
+
+static void HandleSetRtc(const EspFrameHdr_t *reqHdr,
+                         const uint8_t *reqPayload,
+                         EspFrameHdr_t *rspHdr,
+                         uint8_t *rspPayload,
+                         uint16_t rspCap)
+{
+    DS3231_DateTime_t dt;
+
+    if ((reqPayload == NULL) || (reqHdr->payloadLen != ESP_RTC_SET_REQ_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    if ((rspPayload == NULL) || (rspCap < ESP_RTC_SET_RSP_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    dt.year      = ReadU16LE(&reqPayload[0]);
+    dt.month     = reqPayload[2];
+    dt.day       = reqPayload[3];
+    dt.hours     = reqPayload[4];
+    dt.minutes   = reqPayload[5];
+    dt.seconds   = reqPayload[6];
+    dt.dayOfWeek = reqPayload[7];
+
+    if ((dt.year < 2000U) || (dt.year > 2099U) ||
+        (dt.month < 1U) || (dt.month > 12U) ||
+        (dt.day < 1U) || (dt.day > 31U) ||
+        (dt.hours > 23U) ||
+        (dt.minutes > 59U) ||
+        (dt.seconds > 59U) ||
+        (dt.dayOfWeek < 1U) || (dt.dayOfWeek > 7U))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    if (!RTC_Service_SetDateTime(&dt))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_INTERNAL;
+        return;
+    }
+
+    rspPayload[0] = RTC_Service_IsTimeValid() ? 1U : 0U;
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = ESP_RTC_SET_RSP_LEN;
+}
+
+static void HandleSetWirelessConfig(const EspFrameHdr_t *reqHdr,
+                                    const uint8_t *reqPayload,
+                                    EspFrameHdr_t *rspHdr,
+                                    uint8_t *rspPayload,
+                                    uint16_t rspCap)
+{
+    WirelessConfig_t wcfg;
+    WirelessConfig_t prevWcfg;
+    uint8_t flags;
+    uint8_t wifiMode;
+    uint8_t ssidLen;
+    uint8_t passLen;
+    uint8_t bleLen;
+    uint8_t saveFlag;
+    bool hadPrev;
+
+    if ((reqPayload == NULL) || (reqHdr->payloadLen != ESP_WIRELESS_SET_REQ_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    if ((rspPayload == NULL) || (rspCap < ESP_WIRELESS_SET_RSP_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    flags    = reqPayload[0];
+    wifiMode = reqPayload[1];
+    ssidLen  = reqPayload[2];
+    passLen  = reqPayload[3];
+    bleLen   = reqPayload[4];
+    saveFlag = reqPayload[121];
+
+    if ((wifiMode > (uint8_t)WIFI_MODE_AP_STA) ||
+        (ssidLen > 32U) || (passLen > 64U) || (bleLen > 20U) ||
+        (saveFlag > 1U))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    memset(&wcfg, 0, sizeof(wcfg));
+    wcfg.wifiEnabled = ((flags & (1U << 0)) != 0U);
+    wcfg.bleEnabled  = ((flags & (1U << 1)) != 0U);
+    wcfg.wifiMode    = wifiMode;
+    if (ssidLen > 0U)
+    {
+        memcpy(wcfg.wifiSsid, &reqPayload[5], ssidLen);
+    }
+    if (passLen > 0U)
+    {
+        memcpy(wcfg.wifiPass, &reqPayload[37], passLen);
+    }
+    if (bleLen > 0U)
+    {
+        memcpy(wcfg.bleName, &reqPayload[101], bleLen);
+    }
+
+    hadPrev = AppConfig_GetWireless(&prevWcfg);
+    if (!AppConfig_SetWireless(&wcfg))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    if (saveFlag == 1U)
+    {
+        if (!AppConfig_SaveToNvm())
+        {
+            if (hadPrev)
+            {
+                (void)AppConfig_SetWireless(&prevWcfg);
+            }
+            rspHdr->status = (uint8_t)ESP_ST_ERR_INTERNAL;
+            return;
+        }
+    }
+
+    EspLinkDispatch_NotifyWirelessCfgChanged();
+    WriteU32LE(&rspPayload[0], s_wirelessCfgSeq);
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = ESP_WIRELESS_SET_RSP_LEN;
+}
+
 void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
                           const uint8_t *reqPayload,
                           EspFrameHdr_t *rspHdr,
@@ -708,10 +880,20 @@ void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
             break;
 
         case ESP_CMD_CFG_RESET:
-            AppConfig_LoadDefaults();
-            AppCore_ApplyConfig();
-            rspHdr->status = (uint8_t)ESP_ST_OK;
+        {
+            AppConfig_t prevCfg = *AppConfig_Get();
+            if (AppConfig_ResetToDefaultsAndSave())
+            {
+                AppCore_ApplyConfig();
+                rspHdr->status = (uint8_t)ESP_ST_OK;
+            }
+            else
+            {
+                *AppConfig_GetMutable() = prevCfg;
+                rspHdr->status = (uint8_t)ESP_ST_ERR_INTERNAL;
+            }
             break;
+        }
 
         case ESP_CMD_ACQ_SET:
             HandleAcqSet(reqHdr, reqPayload, rspHdr, rspPayload, rspCap);
@@ -742,6 +924,18 @@ void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
             HandleWirelessDevices(reqHdr, reqPayload, rspHdr);
             break;
 
+        case ESP_CMD_GET_RTC:
+            HandleGetRtc(rspHdr, rspPayload, rspCap);
+            break;
+
+        case ESP_CMD_SET_RTC:
+            HandleSetRtc(reqHdr, reqPayload, rspHdr, rspPayload, rspCap);
+            break;
+
+        case ESP_CMD_SET_WIRELESS_CONFIG:
+            HandleSetWirelessConfig(reqHdr, reqPayload, rspHdr, rspPayload, rspCap);
+            break;
+
         default:
             rspHdr->status = (uint8_t)ESP_ST_ERR_UNSUPPORTED;
             break;
@@ -756,6 +950,10 @@ void EspLinkDispatch_NotifyWirelessCfgChanged(void)
         s_wirelessCfgSeq = 1U;
     }
     s_wirelessRt.desiredCfgSeq = s_wirelessCfgSeq;
+    s_wifiDeviceCount = 0U;
+    s_bleDeviceCount = 0U;
+    memset(s_wifiDevices, 0, sizeof(s_wifiDevices));
+    memset(s_bleDevices, 0, sizeof(s_bleDevices));
 }
 
 void EspLinkDispatch_GetWirelessRuntime(EspWirelessRuntime_t *out)
