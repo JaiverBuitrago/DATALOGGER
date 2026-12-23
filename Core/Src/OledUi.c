@@ -52,6 +52,7 @@ typedef enum
     OLED_SCREEN_PORT_EDIT,
     OLED_SCREEN_WIRELESS_MENU,
     OLED_SCREEN_WIRELESS_DEVICES,
+    OLED_SCREEN_WIRELESS_DEVICE_DETAIL,
     OLED_SCREEN_RTC_EDIT,
     OLED_SCREEN_CONFIRM_SAVE,
     OLED_SCREEN_CONFIRM_RESET,
@@ -1115,59 +1116,99 @@ static void OledUi_BuildWirelessDevicesScreen(char lines[OLED_UI_ROWS][OLED_UI_C
     {
         (void)snprintf(lines[2], OLED_UI_COLS + 1U, "%s",
                        rt.online ? "  No devices found" : "  Link Offline");
+        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "BACK:Back  HOME:Home");
+        return;
+    }
+
+    const uint8_t maxVisible = 6U; /* rows 1..6 */
+    uint8_t windowStart = 0U;
+    if (s_wirelessDevScroll >= maxVisible)
+    {
+        windowStart = (uint8_t)(s_wirelessDevScroll - (maxVisible - 1U));
+    }
+
+    for (uint8_t slot = 0U; slot < maxVisible; slot++)
+    {
+        uint8_t idx = (uint8_t)(windowStart + slot);
+        if (idx >= s_wirelessDevCount)
+        {
+            break;
+        }
+        const EspWirelessDevice_t *dev = &s_wirelessDevBuf[idx];
+        uint8_t row = (uint8_t)(1U + slot);
+        bool selected = (idx == s_wirelessDevScroll);
+        const char idxCh = (char)('1' + (idx % 9U));
+        const char *name = (dev->name[0] != '\0') ? dev->name : "Device";
+
+        (void)snprintf(lines[row], OLED_UI_COLS + 1U, "%c%c.%.17s",
+                       selected ? '>' : ' ', idxCh, name);
+        if (selected)
+        {
+            *outInvMask |= (uint8_t)(1U << row);
+        }
+    }
+
+    (void)snprintf(lines[7], OLED_UI_COLS + 1U, "OK:Info BACK:Back");
+}
+
+static void OledUi_BuildWirelessDeviceDetailScreen(char lines[OLED_UI_ROWS][OLED_UI_COLS + 1U],
+                                                   uint8_t *outInvMask)
+{
+    EspWirelessRuntime_t rt;
+    EspLinkDispatch_GetWirelessRuntime(&rt);
+
+    s_wirelessDevCount = EspLinkDispatch_GetWirelessDevices(
+        s_wirelessDevKind, s_wirelessDevBuf, ESP_WIRELESS_MAX_DEVICES);
+
+    /* Keep row 0 title <= 16 chars so x=108..127 stays clear for US-04 icons */
+    (void)snprintf(lines[0], OLED_UI_COLS + 1U, "%s DEV %u",
+                   (s_wirelessDevKind == ESP_WIRELESS_KIND_WIFI) ? "WIFI" : "BLE",
+                   (unsigned)(s_wirelessDevScroll + 1U));
+    *outInvMask = 0x01U;
+
+    for (uint8_t r = 1U; r < OLED_UI_ROWS; r++)
+    {
+        lines[r][0] = '\0';
+    }
+
+    if ((s_wirelessDevCount == 0U) || (s_wirelessDevScroll >= s_wirelessDevCount))
+    {
+        (void)snprintf(lines[2], OLED_UI_COLS + 1U, "%s",
+                       rt.online ? "  Device offline" : "  Link Offline");
     }
     else
     {
-        for (uint8_t slot = 0U; slot < OLED_UI_WIRELESS_PAGE_DEVS; slot++)
+        const EspWirelessDevice_t *dev = &s_wirelessDevBuf[s_wirelessDevScroll];
+        const char *name = (dev->name[0] != '\0') ? dev->name : "Device";
+
+        (void)snprintf(lines[1], OLED_UI_COLS + 1U, "%.21s", name);
+
+        if (s_wirelessDevKind == ESP_WIRELESS_KIND_WIFI)
         {
-            uint8_t idx = (uint8_t)(s_wirelessDevScroll + slot);
-            if (idx >= s_wirelessDevCount)
-            {
-                break;
-            }
-            const EspWirelessDevice_t *dev = &s_wirelessDevBuf[idx];
-            uint8_t baseRow = (uint8_t)(1U + (slot * 3U));
-
-            const char idxCh = (char)('1' + (idx % 9U));
-            if (dev->name[0] != '\0')
-            {
-                (void)snprintf(lines[baseRow], OLED_UI_COLS + 1U, "%c.%.18s",
-                               idxCh, dev->name);
-            }
-            else
-            {
-                (void)snprintf(lines[baseRow], OLED_UI_COLS + 1U, "%c.Device",
-                               idxCh);
-            }
-
-            if (s_wirelessDevKind == ESP_WIRELESS_KIND_WIFI)
-            {
-                (void)snprintf(lines[baseRow + 1U], OLED_UI_COLS + 1U, "IP:%u.%u.%u.%u",
-                               (unsigned)dev->ip[0], (unsigned)dev->ip[1],
-                               (unsigned)dev->ip[2], (unsigned)dev->ip[3]);
-            }
-            else
-            {
-                (void)snprintf(lines[baseRow + 1U], OLED_UI_COLS + 1U, "RSSI:%d dBm",
-                               (int)dev->rssi);
-            }
-
-            (void)snprintf(lines[baseRow + 2U], OLED_UI_COLS + 1U,
+            (void)snprintf(lines[2], OLED_UI_COLS + 1U, "IP:%u.%u.%u.%u",
+                           (unsigned)dev->ip[0], (unsigned)dev->ip[1],
+                           (unsigned)dev->ip[2], (unsigned)dev->ip[3]);
+            (void)snprintf(lines[3], OLED_UI_COLS + 1U,
                            "MC:%02X:%02X:%02X:%02X:%02X:%02X",
                            (unsigned)dev->mac[0], (unsigned)dev->mac[1],
                            (unsigned)dev->mac[2], (unsigned)dev->mac[3],
                            (unsigned)dev->mac[4], (unsigned)dev->mac[5]);
+            (void)snprintf(lines[4], OLED_UI_COLS + 1U, "RSSI:%d dBm",
+                           (int)dev->rssi);
+        }
+        else
+        {
+            (void)snprintf(lines[2], OLED_UI_COLS + 1U,
+                           "MC:%02X:%02X:%02X:%02X:%02X:%02X",
+                           (unsigned)dev->mac[0], (unsigned)dev->mac[1],
+                           (unsigned)dev->mac[2], (unsigned)dev->mac[3],
+                           (unsigned)dev->mac[4], (unsigned)dev->mac[5]);
+            (void)snprintf(lines[3], OLED_UI_COLS + 1U, "RSSI:%d dBm",
+                           (int)dev->rssi);
         }
     }
 
-    if (s_wirelessDevCount > OLED_UI_WIRELESS_PAGE_DEVS)
-    {
-        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "NEXT:Scroll BACK:Back");
-    }
-    else
-    {
-        (void)snprintf(lines[7], OLED_UI_COLS + 1U, "BACK:Back  HOME:Home");
-    }
+    (void)snprintf(lines[7], OLED_UI_COLS + 1U, "BACK:Back  HOME:Home");
 }
 
 static bool OledUi_BytesEqual(const uint8_t *a, const uint8_t *b, uint8_t len)
@@ -1561,7 +1602,7 @@ static void OledUi_HandleWirelessDevicesButton(UiButtonId_t btn)
     switch (btn)
     {
         case UI_BTN_NEXT:
-            if (s_wirelessDevCount > OLED_UI_WIRELESS_PAGE_DEVS)
+            if (s_wirelessDevCount > 1U)
             {
                 s_wirelessDevScroll =
                     (uint8_t)((s_wirelessDevScroll + 1U) % s_wirelessDevCount);
@@ -1569,8 +1610,34 @@ static void OledUi_HandleWirelessDevicesButton(UiButtonId_t btn)
             }
             break;
 
+        case UI_BTN_OK:
+            if (s_wirelessDevCount > 0U)
+            {
+                s_lastWirelessTick = HAL_GetTick() - OLED_UI_WIRELESS_REFRESH_MS;
+                OledUi_EnterScreen(OLED_SCREEN_WIRELESS_DEVICE_DETAIL);
+            }
+            break;
+
         case UI_BTN_BACK:
             OledUi_EnterScreen(OLED_SCREEN_WIRELESS_MENU);
+            break;
+
+        case UI_BTN_HOME:
+            OledUi_RequestExitToHome();
+            break;
+
+        default:
+            break;
+    }
+}
+
+static void OledUi_HandleWirelessDeviceDetailButton(UiButtonId_t btn)
+{
+    switch (btn)
+    {
+        case UI_BTN_BACK:
+            s_lastWirelessTick = HAL_GetTick() - OLED_UI_WIRELESS_REFRESH_MS;
+            OledUi_EnterScreen(OLED_SCREEN_WIRELESS_DEVICES);
             break;
 
         case UI_BTN_HOME:
@@ -1938,6 +2005,9 @@ static void OledUi_HandleButton(UiButtonId_t btn)
         case OLED_SCREEN_WIRELESS_DEVICES:
             OledUi_HandleWirelessDevicesButton(btn);
             break;
+        case OLED_SCREEN_WIRELESS_DEVICE_DETAIL:
+            OledUi_HandleWirelessDeviceDetailButton(btn);
+            break;
         case OLED_SCREEN_RTC_EDIT:
             OledUi_HandleRtcEditButton(btn);
             break;
@@ -2121,7 +2191,8 @@ static void OledUi_RenderIfNeeded(bool force)
         s_lastAlarmSig = alarmSig;
     }
     else if ((s_screen == OLED_SCREEN_WIRELESS_MENU) ||
-             (s_screen == OLED_SCREEN_WIRELESS_DEVICES))
+             (s_screen == OLED_SCREEN_WIRELESS_DEVICES) ||
+             (s_screen == OLED_SCREEN_WIRELESS_DEVICE_DETAIL))
     {
         if ((uint32_t)(now - s_lastWirelessTick) >= OLED_UI_WIRELESS_REFRESH_MS)
         {
@@ -2178,6 +2249,9 @@ static void OledUi_RenderIfNeeded(bool force)
             break;
         case OLED_SCREEN_WIRELESS_DEVICES:
             OledUi_BuildWirelessDevicesScreen(nextLines, &nextInvMask);
+            break;
+        case OLED_SCREEN_WIRELESS_DEVICE_DETAIL:
+            OledUi_BuildWirelessDeviceDetailScreen(nextLines, &nextInvMask);
             break;
         case OLED_SCREEN_RTC_EDIT:
             OledUi_BuildRtcEditScreen(nextLines, &nextInvMask);
