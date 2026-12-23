@@ -79,7 +79,7 @@ typedef struct {
 ```
 
 - `family` / `model`: cadenas de identificación (ej. `"Thermo"`, `"42C"`).
-- `baudRate`: siempre **9600**.
+- `baudRate`: configurable por driver (ej. Thermo **9600**, API **19200**, BAM-1020 **19200**).
 - `wordLength`: 8.
 - `stopBits`: 1.
 - `parity`: 0 (NINGUNA).
@@ -361,7 +361,7 @@ flowchart TB
 ## 6. Drivers Adicionales y Direccionamiento Multi-Drop
 
 ### BAM-1020 (`BAM1020Driver`)
-- **Baudrate:** `9600 8N1`.
+- **Baudrate:** `19200 8N1`.
 - **Protocolo:** Terminal Mode no bloqueante vía `PortManager`:
   - `cmd 0`: handshake `0x0D, 0x0D, 0x0D` → terminador `'*'` (`BAM1020_IsCommandEnabled` lo habilita solo cuando `!terminalReady`).
   - `cmd 1`: consulta `'3', 0x0D` → reporte CSV STANDARD/7500 (15 campos) terminado en `'*'`; tras 3 errores consecutivos reinicia `terminalReady = false` para re-handshake automático.

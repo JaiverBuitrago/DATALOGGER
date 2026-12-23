@@ -19,7 +19,7 @@ Protocolo implementado: Terminal Mode + CSV STANDARD/7500 (15 campos):
     limpieza de residuos para evitar corrupcion de tramas.
 
 Uso:
-  python ZProbe/BAM1020.py --port COM9 --baudrate 9600
+  python ZProbe/BAM1020.py --port COM9 --baudrate 19200
   python ZProbe/BAM1020.py --self-test
 """
 
@@ -40,7 +40,7 @@ except ImportError:  # permite --self-test sin pyserial instalado
 
 SERIAL_CONFIG = {
     "port": "COM9",
-    "baudrate": 9600,
+    "baudrate": 19200,
     "timeout": 0.1,
 }
 
@@ -469,8 +469,8 @@ def main():
         "--baudrate",
         dest="baudrate",
         type=int,
-        default=9600,
-        help="Baudrate (default: 9600)",
+        default=19200,
+        help="Baudrate (default: 19200)",
     )
     parser.add_argument(
         "--inactivity-timeout",

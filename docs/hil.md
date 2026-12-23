@@ -180,7 +180,7 @@ Fragmento típico:
 ```powershell
 # BAM-1020 (self-test offline 8/8 y simulación serial en COM9)
 python ZProbe/BAM1020.py --self-test
-python ZProbe/BAM1020.py --port COM9 --baudrate 9600
+python ZProbe/BAM1020.py --port COM9 --baudrate 19200
 
 # Partisol 2025 (streaming RealTime cada 2 s)
 python ZProbe/Partisol.py --self-test

@@ -27,7 +27,7 @@
 #define BAM1020_MAX_CONSECUTIVE_ERRORS            3U
 
 /* Baudrate por defecto del BAM-1020 (manual Rev G: 115200; manuales antiguos: 9600). */
-#define BAM1020_DEFAULT_BAUDRATE               9600U
+#define BAM1020_DEFAULT_BAUDRATE               19200U
 
 /* Handshake de modo terminal (via PortManager) */
 #define BAM1020_TERMINAL_HANDSHAKE_PERIOD_MS   5000U  /* Reintento cada 5 s */
