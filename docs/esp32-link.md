@@ -108,34 +108,39 @@ sequenceDiagram
 
 ## 7. Checklist de Validación HIL End-to-End (`ESP32-S3 COM11 ↔ STM32 COM3`)
 
-> **Estado en banco:** El procedimiento y los comandos de esta sección quedan listos para ejecución física en banco una vez confirmado el cableado punto a punto entre ambas placas.
+> **Estado en banco (2026-12-23):** **Validado en hardware** para arranque, handshake de 2 fases, comandos básicos (`ping`/`status`/`selftest`), estrés sostenido (`stress 100` + `stress 500` + regresión `stress 500`, `2220` tramas acumuladas, `0` errores) y recuperación por reset (`esplink reset` + reset RTS del ESP32-S3). Queda opcional/pendiente únicamente la prueba física de desconexión de cable (`MCU_RDY` / `MISO`).
 
 1. **Pre-check eléctrico y cableado físico:**
-   - [ ] Verificar con la placa desenergizada el mapeo `ESP32-S3 GPIO9..14 + GND ↔ NUCLEO-H563ZI PE10..PE15 + GND` a `3.3 V` CMOS (sin adaptar niveles a `5 V`).
-   - [ ] Contrastar `PE10..PE15` en los conectores `CN7`/`CN9`/`CN10` contra ST **UM3115** (sin puentes o periféricos en conflicto).
-   - [ ] Confirmar referencia común `GND <= 15 cm` junto al haz SPI (`SCK`, `MOSI`, `MISO`, `NSS`).
+   - [x] Verificar con la placa desenergizada el mapeo `ESP32-S3 GPIO9..14 + GND ↔ NUCLEO-H563ZI PE10..PE15 + GND` a `3.3 V` CMOS (sin adaptar niveles a `5 V`).
+   - [x] Contrastar `PE10..PE15` en los conectores `CN7`/`CN9`/`CN10` contra ST **UM3115** (sin puentes o periféricos en conflicto).
+   - [x] Confirmar referencia común `GND <= 15 cm` junto al haz SPI (`SCK`, `MOSI`, `MISO`, `NSS`).
 
 2. **Compilación, carga y monitor en ESP32-S3 (`COM11`):**
-   - [ ] Flashear el firmware de `esp32_link` en `COM11`:
+   - [x] Flashear el firmware de `esp32_link` en `COM11`:
      ```powershell
      C:\Users\josep\AppData\Local\Programs\Python\Python311\Scripts\pio.exe run -d esp32_link -e esp32s3 -t upload
      ```
-   - [ ] Abrir el monitor serie de ESP32-S3 (`COM11`, `115200` baud):
+   - [x] Abrir el monitor serie de ESP32-S3 (`COM11`, `115200` baud):
      ```powershell
      C:\Users\josep\AppData\Local\Programs\Python\Python311\Scripts\pio.exe device monitor -d esp32_link -b 115200
      ```
 
 3. **Verificación de estado inicial en STM32 (`COM3`):**
-   - [ ] En la CLI de la Nucleo-H563ZI (`COM3`, `115200 8N1`), ejecutar `esplink status`.
-   - [ ] Confirmar `state=ARMED_IDLE` (si es necesario limpiar estadísticas previas antes de la corrida, ejecutar `esplink reset`).
+   - [x] En la CLI de la Nucleo-H563ZI (`COM3`, `115200 8N1`), ejecutar `esplink status`.
+   - [x] Confirmar `state=ARMED_IDLE`.
+     - *Nota:* `esplink reset` (`Core/Src/EspLink.c:396-406`) reinicia `SPI4` y la máquina de estados a `ARMED_IDLE`, **sin** limpiar los contadores acumulados `s_stats`.
+     - *Nota:* `HAL_SPI_ErrorCallback` ya está enlazada a `EspLink_OnSpiError()` para `hspi4` en `Drivers/SD_SPI/sd_spi.c:132-144`.
+     - *Nota:* Al abrir `COM11` con `pyserial`, los pulsos DTR/RTS del puente USB-UART pueden reiniciar el ESP32-S3 (`stats` vuelve a 0).
 
-4. **Pruebas funcionales (`selftest` y `stress 100`):**
-   - [ ] En ESP32-S3 (`COM11`), ejecutar `selftest` -> verificar 100% `PASS`.
-   - [ ] En ESP32-S3 (`COM11`), ejecutar `stress 100` -> verificar `pass=100 fail=0` (100% pass rate en los 100 ciclos `PING + GET_STATUS`).
-   - [ ] En STM32 (`COM3`), ejecutar `esplink status` -> confirmar `state=ARMED_IDLE`, incremento consistente de `rx`/`tx` y cero errores (`crcErr=0`, `protoErr=0`, `spiErr=0`, `to=0`).
+4. **Pruebas funcionales (`selftest`, `stress 100` y `stress 500`):**
+   - [x] En ESP32-S3 (`COM11`), ejecutar `selftest` -> `5/5 PASS` (`PING`, `GET_STATUS`, `GET_ALARMS`, `LIST_DRIVERS`, `GET_CONFIG`, RTT `3.014–3.104 ms`).
+   - [x] En ESP32-S3 (`COM11`), ejecutar `stress 100` -> `pass=100 fail=0 | RTT min=2.971 ms max=3.068 ms avg=3.000 ms (200 tx)`.
+   - [x] En ESP32-S3 (`COM11`), ejecutar `stress 500` -> `pass=500 fail=0 | RTT min=2.975 ms max=3.315 ms avg=3.000 ms (1000 tx)`.
+   - [x] Regresión final (`US-05`): `selftest 5/5 PASS` (`3.018–3.099 ms`) + `stress 500` `pass=500 fail=0 | RTT min=2.976 ms max=3.049 ms avg=3.000 ms (1000 tx)`.
+   - [x] En STM32 (`COM3`), `esplink status` -> `state=ARMED_IDLE rx=2220 tx=2220 crcErr=0 protoErr=0 spiErr=0 to=0 reqIrq=2220 lastSt=0`.
 
-5. **Inyección de fallos y recuperación (`MCU_RDY` / `MISO`):**
-   - [ ] Desconectar físicamente `MCU_RDY` (`GPIO9 ↔ PE15`) o `MISO` (`GPIO13 ↔ PE13`).
-   - [ ] Ejecutar `ping` en ESP32-S3 (`COM11`) -> verificar timeout limpio sin bloqueo de ninguno de los dos MCU, caída de `ESP_REQ` (`GPIO14`) a `LOW`, e incremento del contador de timeout (`to_cmd` / `to_rsp` en `stats` de ESP32-S3).
-   - [ ] Reconectar la línea desconectada, esperar `> 300 ms` (`ESP_LINK_RECOVERY_WAIT_MS`) y ejecutar `ping` nuevamente en ESP32-S3 -> confirmar recuperación inmediata (`[PING] OK`) y retorno del STM32 a `state=ARMED_IDLE` en `esplink status`.
+5. **Inyección de fallos y recuperación (`esplink reset`, reset MCU y `MCU_RDY`/`MISO`):**
+   - [x] Recuperación automática tras `esplink reset` (`COM3`, espera `400 ms`) -> `ping` recuperado (`2.984 ms`), `s_stats` preservado y `state=ARMED_IDLE`.
+   - [x] Recuperación automática tras reset hardware por RTS del ESP32-S3 (`COM11`) -> `COM3` permaneció en `ARMED_IDLE`, `ping` (`3.093 ms`) y `selftest` `5/5 PASS`.
+   - [ ] Desconexión física opcional de `MCU_RDY` (`GPIO9 ↔ PE15`) o `MISO` (`GPIO13 ↔ PE13`) -> pendiente de prueba manual por operador cuando se requiera validar `to_cmd`/`to_rsp` en vivo.
 
