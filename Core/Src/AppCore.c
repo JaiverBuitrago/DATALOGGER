@@ -18,6 +18,7 @@
 #include "UiButtons.h"
 #include "OledUi.h"
 #include "AlarmManager.h"
+#include "EspLink.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -388,6 +389,7 @@ void AppCore_Init(void)
     acquisitionActive = false;
     s_lastAcquisitionState = false;
     AppCore_ApplyConfig();
+    EspLink_Init();
 
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("[BOOT] SD=%d RTC_Valid=%d\r\n", sdReady ? 1 : 0, RTC_Service_IsTimeValid() ? 1 : 0);
@@ -406,6 +408,7 @@ void AppCore_Init(void)
 void AppCore_Process(void)
 {
     ConsoleCli_Process();
+    EspLink_Process();
     RTC_Service_Process();
     UiButtons_Process();
     OledUi_Process();

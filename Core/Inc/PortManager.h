@@ -117,4 +117,30 @@ bool PortManager_GetPortSnapshot(
 
 void PortManager_Process(void);
 
+#define PORT_CUSTOM_CMD_MAX_LEN  (64U)
+#define PORT_CUSTOM_RSP_MAX_LEN  (128U)
+
+#define PORT_CUSTOM_ST_NONE      (0U)
+#define PORT_CUSTOM_ST_PENDING   (1U)
+#define PORT_CUSTOM_ST_OK        (2U)
+#define PORT_CUSTOM_ST_TIMEOUT   (3U)
+#define PORT_CUSTOM_ST_ERROR     (4U)
+
+bool PortManager_EnqueueCustomCmd(
+    uint8_t portIdx,
+    const uint8_t *cmd,
+    uint16_t cmdLen,
+    uint32_t timeoutMs
+);
+
+bool PortManager_IsCustomCmdBusy(uint8_t portIdx);
+
+bool PortManager_GetLastCustomRsp(
+    uint8_t portIdx,
+    uint8_t *outBuf,
+    uint16_t outCap,
+    uint16_t *outLen,
+    uint8_t *outStatus
+);
+
 #endif

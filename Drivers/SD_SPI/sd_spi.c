@@ -1,5 +1,6 @@
 #include "main.h"
 #include "sd_spi.h"
+#include "EspLink.h"
 #include "core_cm33.h"
 
 extern SPI_HandleTypeDef hspi1;
@@ -130,6 +131,11 @@ static SD_Status_t SD_WaitToken(uint8_t expectedToken)
 
 void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
 {
+    if (hspi == &hspi4)
+    {
+        EspLink_OnSpiError();
+        return;
+    }
     if (hspi == &hspi1)
     {
         s_sdDmaError = 1U;

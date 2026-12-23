@@ -4,6 +4,7 @@
 #include "AppConfig.h"
 #include "AppCore.h"
 #include "DriverCatalog.h"
+#include "EspLink.h"
 #include "PortManager.h"
 
 #include <ctype.h>
@@ -173,6 +174,7 @@ static void Cli_CmdHelp(void)
     printf("  cfg load                      - Reload config from NVM and apply\r\n");
     printf("  cfg reset                     - Reset defaults, save to NVM and apply\r\n");
     printf("  acq run | acq pause           - Start or pause acquisition\r\n");
+    printf("  esplink status|reset|selftest - ESP32 SPI4 link diagnostics\r\n");
 }
 
 static void Cli_CmdStatus(void)
@@ -429,6 +431,113 @@ static void Cli_CmdPortSet(int argc, char *argv[])
     }
 }
 
+static void Cli_CmdEspLink(int argc, char *argv[])
+{
+    if (argc < 2)
+    {
+        printf("[CLI] ERR usage: esplink <status|reset|selftest>\r\n");
+        return;
+    }
+
+    if (Cli_StrCaseEq(argv[1], "status"))
+    {
+        const EspLinkStats_t *st = EspLink_GetStats();
+        printf("[ESPLINK] state=%s rx=%lu tx=%lu crcErr=%lu protoErr=%lu spiErr=%lu to=%lu reqIrq=%lu lastSt=%u\r\n",
+               EspLink_GetStateName(),
+               (unsigned long)st->rxFrames,
+               (unsigned long)st->txFrames,
+               (unsigned long)st->crcErrors,
+               (unsigned long)st->protoErrors,
+               (unsigned long)st->spiErrors,
+               (unsigned long)st->timeouts,
+               (unsigned long)st->reqIrqCount,
+               (unsigned int)st->lastStatus);
+    }
+    else if (Cli_StrCaseEq(argv[1], "reset"))
+    {
+        EspLink_Reset();
+        printf("[ESPLINK] OK reset state=%s\r\n", EspLink_GetStateName());
+    }
+    else if (Cli_StrCaseEq(argv[1], "selftest"))
+    {
+        uint8_t frame[ESP_FRAME_SIZE];
+        uint8_t decPayload[4];
+        const uint8_t pingPayload[4] = { 0x11U, 0x22U, 0x33U, 0x44U };
+        EspFrameHdr_t txHdr;
+        EspFrameHdr_t rxHdr;
+        EspStatus_t st;
+        uint32_t fails = 0U;
+
+        memset(&txHdr, 0, sizeof(txHdr));
+        txHdr.type = (uint8_t)ESP_FRAME_CMD;
+        txHdr.cmdId = (uint8_t)ESP_CMD_PING;
+        txHdr.seq = 0x5AU;
+        txHdr.status = (uint8_t)ESP_ST_OK;
+        txHdr.flags = 0U;
+        txHdr.payloadLen = (uint16_t)sizeof(pingPayload);
+
+        /* 1. Valid ESP_CMD_PING encode/decode round-trip */
+        st = EspProto_EncodeFrame(frame, sizeof(frame), &txHdr, pingPayload);
+        if (st != ESP_ST_OK)
+        {
+            fails++;
+        }
+        else
+        {
+            memset(&rxHdr, 0, sizeof(rxHdr));
+            memset(decPayload, 0, sizeof(decPayload));
+            st = EspProto_DecodeFrame(frame, sizeof(frame), &rxHdr, decPayload, sizeof(decPayload));
+            if ((st != ESP_ST_OK) ||
+                (rxHdr.type != (uint8_t)ESP_FRAME_CMD) ||
+                (rxHdr.cmdId != (uint8_t)ESP_CMD_PING) ||
+                (rxHdr.seq != 0x5AU) ||
+                (rxHdr.payloadLen != (uint16_t)sizeof(pingPayload)) ||
+                (memcmp(decPayload, pingPayload, sizeof(pingPayload)) != 0))
+            {
+                fails++;
+            }
+        }
+
+        /* 2. Corrupted CRC must return ESP_ST_ERR_CRC */
+        if (EspProto_EncodeFrame(frame, sizeof(frame), &txHdr, pingPayload) == ESP_ST_OK)
+        {
+            frame[ESP_OFF_CRC] ^= 0xFFU;
+            st = EspProto_DecodeFrame(frame, sizeof(frame), &rxHdr, NULL, 0U);
+            if (st != ESP_ST_ERR_CRC)
+            {
+                fails++;
+            }
+        }
+        else
+        {
+            fails++;
+        }
+
+        /* 3. Bad magic must return ESP_ST_ERR_MAGIC */
+        if (EspProto_EncodeFrame(frame, sizeof(frame), &txHdr, pingPayload) == ESP_ST_OK)
+        {
+            frame[ESP_OFF_MAGIC_0] ^= 0xFFU;
+            st = EspProto_DecodeFrame(frame, sizeof(frame), &rxHdr, NULL, 0U);
+            if (st != ESP_ST_ERR_MAGIC)
+            {
+                fails++;
+            }
+        }
+        else
+        {
+            fails++;
+        }
+
+        printf("[ESPLINK] selftest=%s fails=%lu\r\n",
+               (fails == 0U) ? "PASS" : "FAIL",
+               (unsigned long)fails);
+    }
+    else
+    {
+        printf("[CLI] ERR unknown esplink subcommand '%s'\r\n", argv[1]);
+    }
+}
+
 static void Cli_ExecuteLine(char *line)
 {
     char *argv[CLI_MAX_ARGS];
@@ -535,6 +644,10 @@ static void Cli_ExecuteLine(char *line)
         {
             printf("[CLI] ERR unknown acq subcommand '%s'\r\n", argv[1]);
         }
+    }
+    else if (Cli_StrCaseEq(argv[0], "esplink"))
+    {
+        Cli_CmdEspLink(argc, argv);
     }
     else
     {

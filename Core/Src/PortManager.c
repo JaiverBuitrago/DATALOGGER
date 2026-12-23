@@ -238,6 +238,54 @@ static bool hasResumedOnce = false;
 
 
 /* =========================================================
+ * Slot compartido one-shot para comandos custom remotos
+ * ========================================================= */
+
+#define PORT_CUSTOM_COMMAND      (0xFFFEU)
+#define PORT_CUSTOM_TIMEOUT_DEF  (500U)
+#define PORT_CUSTOM_TIMEOUT_MAX  (10000U)
+
+typedef struct
+{
+    bool             pending;
+    bool             inFlight;
+    bool             hasResult;
+    uint8_t          portIdx;
+    uint8_t          status;
+    uint16_t         txLen;
+    uint16_t         rspLen;
+    uint8_t          txBuf[PORT_CUSTOM_CMD_MAX_LEN];
+    uint8_t          rspBuf[PORT_CUSTOM_RSP_MAX_LEN] __attribute__((aligned(4)));
+    SensorCommand_t  cmdCfg;
+    CommandRuntime_t runtime;
+} PortCustomCmdSlot_t;
+
+static PortCustomCmdSlot_t s_customCmd;
+
+static CommandRuntime_t *PortManager_GetCurrentRuntime(
+    PortContainer_t *port
+)
+{
+    if (port == NULL)
+    {
+        return NULL;
+    }
+
+    if (port->currentCommand == PORT_CUSTOM_COMMAND)
+    {
+        return &s_customCmd.runtime;
+    }
+
+    if (port->currentCommand < port->commandCount)
+    {
+        return &port->commands[port->currentCommand];
+    }
+
+    return NULL;
+}
+
+
+/* =========================================================
  * Prototipos internos
  * ========================================================= */
 
@@ -499,6 +547,8 @@ void PortManager_Init(void)
     lastResumeTick = 0U;
 
     hasResumedOnce = false;
+
+    memset(&s_customCmd, 0, sizeof(s_customCmd));
 
     for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
     {
@@ -987,12 +1037,18 @@ static void StreamPort_PollRx(
 
     commandIndex = port->currentCommand;
 
-    if (commandIndex >= port->commandCount)
+    if (commandIndex == PORT_CUSTOM_COMMAND)
+    {
+        config = &s_customCmd.cmdCfg;
+    }
+    else if (commandIndex < port->commandCount)
+    {
+        config = port->commands[commandIndex].config;
+    }
+    else
     {
         return;
     }
-
-    config = port->commands[commandIndex].config;
 
     if ((config == NULL) || (port->activeRxBuffer == NULL))
     {
@@ -1780,6 +1836,14 @@ void PortManager_OnPause(void)
         port->readyLength    = 0U;
         port->readyCallback  = NULL;
     }
+
+    if (s_customCmd.pending)
+    {
+        s_customCmd.pending   = false;
+        s_customCmd.hasResult = true;
+        s_customCmd.status    = PORT_CUSTOM_ST_ERROR;
+        s_customCmd.rspLen    = 0U;
+    }
 }
 
 void PortManager_ResetAll(void)
@@ -1968,6 +2032,22 @@ static void PortManager_SelectCommand(
         }
     }
 
+    if (s_customCmd.pending && (s_customCmd.portIdx == portIndex))
+    {
+        if (bus != NULL)
+        {
+            bus->busBusy           = true;
+            bus->activeLogicalPort = portIndex;
+        }
+
+        s_customCmd.pending = false;
+        s_customCmd.inFlight = true;
+        port->currentCommand = PORT_CUSTOM_COMMAND;
+        port->state = PORT_TX;
+
+        return;
+    }
+
     for (uint16_t i = 0U; i < port->commandCount; i++)
     {
         if (port->commands[i].pending)
@@ -2006,23 +2086,17 @@ static void PortManager_StartCommand(
 
     const SensorCommand_t *config;
 
-    uint16_t commandIndex;
-
-
-    commandIndex = port->currentCommand;
-
 
     /* Validar comando */
 
-    if (commandIndex >= port->commandCount)
+    runtime = PortManager_GetCurrentRuntime(port);
+
+    if (runtime == NULL)
     {
         port->state = PORT_ERROR;
 
         return;
     }
-
-
-    runtime = &port->commands[commandIndex];
 
     config = runtime->config;
 
@@ -2082,7 +2156,9 @@ static void PortManager_StartCommand(
     const uint8_t *txData = config->txData;
     uint16_t txLength = config->txLength;
 
-    if ((port->driver != NULL) && (port->driver->GetTxData != NULL))
+    if ((port->currentCommand != PORT_CUSTOM_COMMAND) &&
+        (port->driver != NULL) &&
+        (port->driver->GetTxData != NULL))
     {
         uint16_t customLength = 0U;
         const uint8_t *customData = port->driver->GetTxData(
@@ -2188,7 +2264,16 @@ static void PortManager_ReleaseCommand(
     uint8_t portIndex = (uint8_t)(port - &ports[0]);
 
 
-    if (commandIndex < port->commandCount)
+    if ((commandIndex == PORT_CUSTOM_COMMAND) &&
+        s_customCmd.inFlight &&
+        (s_customCmd.portIdx == portIndex))
+    {
+        s_customCmd.inFlight  = false;
+        s_customCmd.hasResult = true;
+        s_customCmd.status    = PORT_CUSTOM_ST_ERROR;
+        s_customCmd.rspLen    = 0U;
+    }
+    else if (commandIndex < port->commandCount)
     {
         command = &port->commands[commandIndex];
 
@@ -2257,6 +2342,18 @@ static void PortManager_HandleCommandFailure(
 
     if (!PortManager_AbortTransaction(port))
     {
+        return;
+    }
+
+    if (port->currentCommand == PORT_CUSTOM_COMMAND)
+    {
+        s_customCmd.rspLen = 0U;
+        s_customCmd.status = (port->state == PORT_TIMEOUT)
+            ? PORT_CUSTOM_ST_TIMEOUT
+            : PORT_CUSTOM_ST_ERROR;
+        s_customCmd.hasResult = true;
+        s_customCmd.inFlight = false;
+        PortManager_ReleaseCommand(port);
         return;
     }
 
@@ -2330,17 +2427,14 @@ static void PortManager_ProcessPort(
 
         case PORT_WAIT_RX:
 
-            commandIndex = port->currentCommand;
+            runtime = PortManager_GetCurrentRuntime(port);
 
-            if (commandIndex >= port->commandCount)
+            if (runtime == NULL)
             {
                 port->state = PORT_ERROR;
 
                 break;
             }
-
-
-            runtime = &port->commands[commandIndex];
 
             config = runtime->config;
 
@@ -2533,6 +2627,25 @@ static void PortManager_ProcessPort(
             }
 
 
+            if (commandIndex == PORT_CUSTOM_COMMAND)
+            {
+                uint16_t rxLen = port->receivedLength;
+
+                if (rxLen > PORT_CUSTOM_RSP_MAX_LEN)
+                {
+                    rxLen = PORT_CUSTOM_RSP_MAX_LEN;
+                }
+
+                s_customCmd.rspLen = rxLen;
+                s_customCmd.status = PORT_CUSTOM_ST_OK;
+                s_customCmd.hasResult = true;
+                s_customCmd.inFlight = false;
+
+                PortManager_ReleaseCommand(port);
+
+                break;
+            }
+
             if (commandIndex < port->commandCount)
             {
                 runtime = &port->commands[commandIndex];
@@ -2608,21 +2721,25 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 
     if ((port->transportMode == PORT_MODE_RS485_GPIO_DE) &&
         (port->state == PORT_WAIT_RX) &&
-        (!port->rxDmaActive) &&
-        (port->currentCommand < port->commandCount))
+        (!port->rxDmaActive))
     {
-        const SensorCommand_t *config = port->commands[port->currentCommand].config;
-        HAL_StatusTypeDef status = PortManager_ArmRxDma(port, config, true);
+        CommandRuntime_t *runtime = PortManager_GetCurrentRuntime(port);
 
-        if (status == HAL_OK)
+        if ((runtime != NULL) && (runtime->config != NULL))
         {
-            port->rxDmaActive = true;
-            port->responseStartTick = HAL_GetTick();
-        }
-        else
-        {
-            port->uartErrorCode = HAL_UART_GetError(port->huart);
-            port->rxError = true;
+            const SensorCommand_t *config = runtime->config;
+            HAL_StatusTypeDef status = PortManager_ArmRxDma(port, config, true);
+
+            if (status == HAL_OK)
+            {
+                port->rxDmaActive = true;
+                port->responseStartTick = HAL_GetTick();
+            }
+            else
+            {
+                port->uartErrorCode = HAL_UART_GetError(port->huart);
+                port->rxError = true;
+            }
         }
     }
 }
@@ -2635,8 +2752,6 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     PortContainer_t *port;
-
-    uint16_t commandIndex;
 
 
     port = PortManager_FindPortByUart(huart);
@@ -2656,15 +2771,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     }
 
 
-    commandIndex = port->currentCommand;
+    CommandRuntime_t *runtime = PortManager_GetCurrentRuntime(port);
 
-    if (commandIndex >= port->commandCount)
+    if ((runtime == NULL) || (runtime->config == NULL))
     {
         return;
     }
-
-
-    CommandRuntime_t *runtime = &port->commands[commandIndex];
 
     if (runtime->config->rxMode != SENSOR_RX_FIXED_LENGTH)
     {
@@ -2725,13 +2837,12 @@ void HAL_UARTEx_RxEventCallback(
 
     /* Identificar comando */
 
-    if (port->currentCommand >= port->commandCount)
+    runtime = PortManager_GetCurrentRuntime(port);
+
+    if ((runtime == NULL) || (runtime->config == NULL))
     {
         return;
     }
-
-
-    runtime = &port->commands[port->currentCommand];
 
     config = runtime->config;
 
@@ -3041,4 +3152,128 @@ void PortManager_Process(void)
             }
         }
     }
+}
+
+/* =========================================================
+ * API pública: comandos custom remotos one-shot
+ * ========================================================= */
+
+bool PortManager_EnqueueCustomCmd(
+    uint8_t portIdx,
+    const uint8_t *cmd,
+    uint16_t cmdLen,
+    uint32_t timeoutMs
+)
+{
+    uint32_t effectiveTimeout;
+
+    if ((portIdx >= TOTAL_PORTS) ||
+        (cmd == NULL) ||
+        (cmdLen == 0U) ||
+        (cmdLen > PORT_CUSTOM_CMD_MAX_LEN))
+    {
+        return false;
+    }
+
+    if ((ports[portIdx].state == PORT_OFF) || (ports[portIdx].driver == NULL))
+    {
+        return false;
+    }
+
+    if (s_customCmd.pending || s_customCmd.inFlight)
+    {
+        return false;
+    }
+
+    effectiveTimeout = (timeoutMs == 0U) ? PORT_CUSTOM_TIMEOUT_DEF : timeoutMs;
+    if (effectiveTimeout > PORT_CUSTOM_TIMEOUT_MAX)
+    {
+        effectiveTimeout = PORT_CUSTOM_TIMEOUT_MAX;
+    }
+
+    memcpy(s_customCmd.txBuf, cmd, cmdLen);
+    s_customCmd.txLen = cmdLen;
+    s_customCmd.rspLen = 0U;
+    s_customCmd.portIdx = portIdx;
+    s_customCmd.status = PORT_CUSTOM_ST_PENDING;
+    s_customCmd.hasResult = false;
+    s_customCmd.inFlight = false;
+
+    memset(&s_customCmd.cmdCfg, 0, sizeof(s_customCmd.cmdCfg));
+    s_customCmd.cmdCfg.txData          = s_customCmd.txBuf;
+    s_customCmd.cmdCfg.txLength        = cmdLen;
+    s_customCmd.cmdCfg.periodMs        = 0U;
+    s_customCmd.cmdCfg.timeoutMs       = effectiveTimeout;
+    s_customCmd.cmdCfg.maxResponseSize = PORT_CUSTOM_RSP_MAX_LEN;
+    s_customCmd.cmdCfg.ProcessResponse = NULL;
+    s_customCmd.cmdCfg.rxMode          = SENSOR_RX_IDLE;
+    s_customCmd.cmdCfg.ignoreCommAlarm = 1U;
+    s_customCmd.cmdCfg.continuous_rx   = false;
+
+    memset(&s_customCmd.runtime, 0, sizeof(s_customCmd.runtime));
+    s_customCmd.runtime.config    = &s_customCmd.cmdCfg;
+    s_customCmd.runtime.rxBufferA = s_customCmd.rspBuf;
+    s_customCmd.runtime.rxBufferB = s_customCmd.rspBuf;
+
+    s_customCmd.pending = true;
+    return true;
+}
+
+bool PortManager_IsCustomCmdBusy(uint8_t portIdx)
+{
+    if (portIdx >= TOTAL_PORTS)
+    {
+        return false;
+    }
+
+    return (s_customCmd.pending || s_customCmd.inFlight) &&
+           (s_customCmd.portIdx == portIdx);
+}
+
+bool PortManager_GetLastCustomRsp(
+    uint8_t portIdx,
+    uint8_t *outBuf,
+    uint16_t outCap,
+    uint16_t *outLen,
+    uint8_t *outStatus
+)
+{
+    if ((portIdx >= TOTAL_PORTS) || (outLen == NULL) || (outStatus == NULL))
+    {
+        return false;
+    }
+
+    *outLen = 0U;
+    *outStatus = PORT_CUSTOM_ST_NONE;
+
+    if (s_customCmd.portIdx != portIdx)
+    {
+        return false;
+    }
+
+    *outStatus = s_customCmd.status;
+
+    if (s_customCmd.pending || s_customCmd.inFlight)
+    {
+        return true;
+    }
+
+    if (!s_customCmd.hasResult)
+    {
+        return false;
+    }
+
+    uint16_t copyLen = s_customCmd.rspLen;
+    if ((outBuf != NULL) && (copyLen > outCap))
+    {
+        copyLen = outCap;
+    }
+
+    if ((outBuf != NULL) && (copyLen > 0U))
+    {
+        memcpy(outBuf, s_customCmd.rspBuf, copyLen);
+    }
+
+    *outLen = copyLen;
+    return true;
 }

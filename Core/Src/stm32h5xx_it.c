@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "ConsoleCli.h"
+#include "EspLink.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -431,5 +432,25 @@ void ETH_IRQHandler(void)
 void USART3_IRQHandler(void)
 {
   ConsoleCli_UartIrqHandler();
+}
+
+void EXTI10_IRQHandler(void)
+{
+  HAL_GPIO_EXTI_IRQHandler(ESP_REQ_Pin);
+}
+
+void SPI4_IRQHandler(void)
+{
+  HAL_SPI_IRQHandler(&hspi4);
+}
+
+void GPDMA2_Channel0_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&handle_GPDMA2_Channel0);
+}
+
+void GPDMA2_Channel1_IRQHandler(void)
+{
+  HAL_DMA_IRQHandler(&handle_GPDMA2_Channel1);
 }
 /* USER CODE END 1 */

@@ -60,6 +60,9 @@ extern UART_HandleTypeDef hlpuart1;
 extern DMA_HandleTypeDef handle_GPDMA1_Channel7;
 extern HCD_HandleTypeDef hhcd_USB_DRD_FS;
 extern ETH_HandleTypeDef heth;
+extern SPI_HandleTypeDef hspi4;
+extern DMA_HandleTypeDef handle_GPDMA2_Channel0;
+extern DMA_HandleTypeDef handle_GPDMA2_Channel1;
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
@@ -125,6 +128,19 @@ extern ETH_HandleTypeDef heth;
 /* USER CODE BEGIN Private defines */
 #define RS485_DE_Pin GPIO_PIN_12
 #define RS485_DE_GPIO_Port GPIOF
+#define ESP_REQ_Pin GPIO_PIN_10
+#define ESP_REQ_GPIO_Port GPIOE
+#define ESP_REQ_EXTI_IRQn EXTI10_IRQn
+#define MCU_RDY_Pin GPIO_PIN_15
+#define MCU_RDY_GPIO_Port GPIOE
+#define SPI4_NSS_Pin GPIO_PIN_11
+#define SPI4_NSS_GPIO_Port GPIOE
+#define SPI4_SCK_Pin GPIO_PIN_12
+#define SPI4_SCK_GPIO_Port GPIOE
+#define SPI4_MISO_Pin GPIO_PIN_13
+#define SPI4_MISO_GPIO_Port GPIOE
+#define SPI4_MOSI_Pin GPIO_PIN_14
+#define SPI4_MOSI_GPIO_Port GPIOE
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

@@ -23,6 +23,7 @@
 /* USER CODE BEGIN Includes */
 #include "AppCore.h"
 #include "ConsoleCli.h"
+#include "EspLink.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -905,6 +906,10 @@ static void MX_LPUART1_Init(void)
   }
 }
 void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi) {
+    if (hspi == &hspi4) {
+        EspLink_OnSpiTxRxCplt();
+        return;
+    }
     if (hspi == &hspi1) {
         sd_dma_done = 1;
     }
