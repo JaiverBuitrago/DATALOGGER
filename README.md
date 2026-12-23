@@ -33,7 +33,7 @@ Centralizar la lectura periódica y por streaming de múltiples analizadores de 
 
 ## 2. Alcances y Arquitectura
 
-El sistema soporta hasta **`TOTAL_PORTS = 10`** puertos lógicos sobre cuatro tecnologías de transporte, orquestados desde `PortManager` y persistidos de forma centralizada por `DataSecurity`:
+El sistema soporta hasta **`TOTAL_PORTS = 10`** puertos lógicos de sensores sobre cuatro tecnologías de transporte cableado (orquestados desde `PortManager` y persistidos por `DataSecurity`), además de un coprocesador inalámbrico **ESP32-S3 (`SPI4` + `GPDMA2`)** para **WiFi y BLE** sin alterar los 10 slots de sensores:
 
 ```mermaid
 flowchart LR
@@ -45,10 +45,12 @@ flowchart LR
     end
 
     subgraph CORE["STM32H563ZI · Bare-Metal (64 MHz)"]
-        APP["AppCore · AppConfig<br/>ConfigNvm (Bank 2 A/B)"]
+        APP["AppCore · AppConfig<br/>ConfigNvm V2 (Bank 2 A/B)"]
         PM["PortManager<br/>PortTransportOps_t · Ping-Pong RX"]
         DRV["Drivers (DriverCatalog)<br/>Thermo · API · Partisol · BAM1020"]
         SEC["DataSecurity<br/>Cola 160 filas · Coalescing · Backoff"]
+        ALM["AlarmManager<br/>SD · RTC · Timeouts · Flags"]
+        ESP_L["EspLink · EspLinkDispatch<br/>EspProtocol (256 B · CRC-16)"]
         RTC["RTC Service<br/>DS3231 (I2C1)"]
         ST["Storage<br/>FatFs (SPI1 + GPDMA)"]
         UI["OledUi · Ssd1315Oled<br/>UiButtons (4 GPIOs)"]
@@ -57,13 +59,17 @@ flowchart LR
     SD[("microSD<br/>P<n>_<MODELO>.csv")]
     PC["Consola CLI COM3<br/>115200 8N1"]
     OLED["OLED SSD1315 (I2C1)<br/>+ 4 Botones"]
+    ESP["ESP32-S3 (esp32_link/)<br/>WiFi AP/STA · BLE GATT"]
 
     RS232 --> PM
     RS485 --> PM
     USB --> PM
     ETH --> PM
     APP <--> PM
+    APP <--> ESP_L
+    ESP_L <-->|"SPI4 + GPDMA2<br/>PE10..PE15"| ESP
     PM <--> DRV
+    DRV --> ALM
     RTC --> DRV
     DRV --> SEC
     SEC --> ST --> SD
@@ -71,9 +77,9 @@ flowchart LR
     UI <--> OLED
 ```
 
-### Mapa de Puertos e Interfaces (`PortManager`)
+### Mapa de Puertos e Interfaces (`PortManager` + Enlace Inalámbrico)
 
-| Puerto lógico | Transporte / Periférico | Pines / DMA | Estado en `main.c` |
+| Puerto / Enlace | Transporte / Periférico | Pines / DMA | Estado |
 | :--- | :--- | :--- | :--- |
 | `PORT_1` | RS-232 (`UART4`) | `PC10`/`PC11` · `GPDMA1_Ch0` | `false` *(configurable vía OLED/CLI + NVM)* |
 | `PORT_2` | RS-232 (`UART5`) | `PC12`/`PD2` · `GPDMA1_Ch1` | `false` *(configurable vía OLED/CLI + NVM)* |
@@ -83,6 +89,7 @@ flowchart LR
 | `PORT_485` *(+ `_2`, `_3`)* | RS-485 (`LPUART1`) | `PB6`/`PB7` + `PF12` (`DE`) · `GPDMA1_Ch7` | `false` *(base lista)* |
 | `PORT_USB` | USB Host CDC-ACM (`USB_DRD_FS`) | `PA11`/`PA12` (`UX_STANDALONE`) | `false` *(base lista)* |
 | `PORT_ETH` | Ethernet TCP/UDP (`HAL_ETH`) | RMII + PHY `LAN8742` | `false` *(base lista)* |
+| `ESP32-S3` *(WiFi + BLE)* | `SPI4` Slave (`EspLink`) | `PE10`..`PE15` · `GPDMA2_Ch0/1` | **HIL validado** *(config independiente en `ConfigNvm` V2)* |
 
 Documentación técnica detallada: **[Arquitectura](docs/architecture.md)** · **[PortManager](docs/port-manager.md)** · **[Drivers](docs/drivers.md)** · **[ESP32-S3 Link](docs/esp32-link.md)** · **[HIL](docs/hil.md)** · **[Roadmap](docs/roadmap.md)**
 
