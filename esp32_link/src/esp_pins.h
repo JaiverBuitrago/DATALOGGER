@@ -26,7 +26,7 @@ extern "C" {
 /* Handshake timeouts and timing guards */
 #define ESP_LINK_TIMEOUT_CMD_RDY_MS (250U)
 #define ESP_LINK_TIMEOUT_MCU_BUSY_MS (50U)
-#define ESP_LINK_TIMEOUT_RSP_RDY_MS (250U)
+#define ESP_LINK_TIMEOUT_RSP_RDY_MS (1000U) /* Allow STM32 Flash Bank 2 erase/write on CFG_SAVE */
 #define ESP_LINK_RECOVERY_WAIT_MS   (300U)  /* > STM32 ESP_LINK_TIMEOUT_MS (250 ms) */
 #define ESP_LINK_REQ_GUARD_US       (200U)  /* Minimum LOW time between transactions */
 
