@@ -689,7 +689,7 @@ let lastPorts=[];
 let acqActive=false;
 let lastAlarmCount=-1;
 let lastOkTime=null;
-let pollBusy=false, pollTimer=null, toastTimer=null, pauseUntil=0;
+let pollBusy=false, pollTimer=null, toastTimer=null, pauseUntil=0, pollFailCount=0;
 let activeCfgPort=null;
 let rawLogByPort={};
 let rawBusy=false;
@@ -1198,6 +1198,7 @@ async function pollOnce(){
   pollBusy=true;
   try{
     const s=await api("/api/state");
+    pollFailCount=0;
     renderState(s);
     if(activeTab==="dashboard"){
       const [r,a,w]=await Promise.all([api("/api/rtc"),api("/api/alarms"),api("/api/wireless")]);
@@ -1218,7 +1219,8 @@ async function pollOnce(){
       renderRtc(r);
     }
   }catch(e){
-    setOffline(true);
+    pollFailCount++;
+    if(pollFailCount>=2) setOffline(true);
   }finally{
     pollBusy=false;
   }
@@ -1312,26 +1314,42 @@ $("btnSetRtc").addEventListener("click",async()=>{
 });
 
 $("btnSave").addEventListener("click",async()=>{
+  const btn=$("btnSave");
+  btn.disabled=true;
+  pauseUntil=Date.now()+1500;
   try{
     await api("/api/config/save","POST",{});
     setDirty(false);
     dirtyPorts.clear();
     wlDirty=false;
+    pollFailCount=0;
     toast("All changes saved permanently.","ok");
-    pollOnce();
   }catch(e){toast("Save error: "+e.message,"error",5000);}
+  finally{
+    btn.disabled=false;
+    pauseUntil=0;
+    pollOnce();
+  }
 });
 $("btnDiscard").addEventListener("click",async()=>{
+  const btn=$("btnDiscard");
+  btn.disabled=true;
+  pauseUntil=Date.now()+1500;
   try{
     await api("/api/config/discard","POST",{});
     setDirty(false);
     dirtyPorts.clear();
     wlDirty=false;
+    pollFailCount=0;
     toast("Changes discarded.","ok");
     loadPorts(true);
     loadWireless(true);
-    pollOnce();
   }catch(e){toast("Discard error: "+e.message,"error",5000);}
+  finally{
+    btn.disabled=false;
+    pauseUntil=0;
+    pollOnce();
+  }
 });
 
 $("btnFactoryReset").addEventListener("click",()=>$("resetModal").classList.add("show"));
