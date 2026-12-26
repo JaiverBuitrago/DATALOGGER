@@ -2,10 +2,9 @@
 __pycache__/
 *.pyc
 
-# Logs de pruebas HIL y del simulador Thermo
+# Logs de pruebas HIL y simuladores ZProbe
 hil_*.log
-ZProbe/thermo_sim.log
-ZProbe/thermo_sim.log.err
+ZProbe/
 
 # Scrum planning
 .scrum/
