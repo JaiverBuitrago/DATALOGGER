@@ -749,6 +749,22 @@ function setOffline(isOff){
     setBadge($("hdrLink"),"Online","ok");
   }
 }
+function friendlyAlarmLabel(raw){
+  let s=String(raw||"").trim();
+  s=s.replace(/^P\d+:\s*/i,"");
+  s=s.replace(/^SYS:\s*/i,"");
+  const u=s.toUpperCase();
+  if(u==="SD MISSING") return "SD card missing or not detected";
+  if(u==="SD WRITE ERR") return "Failed to write data to SD card";
+  if(u==="QUEUE FULL") return "Memory buffer full — acquisition paused";
+  if(u==="QUEUE HIGH") return "Memory buffer nearly full";
+  if(u==="RTC INVALID") return "Device clock is not set";
+  if(u==="COMM TIMEOUT" || u==="COMM ERR 5") return "No response from sensor (timeout)";
+  if(u==="COMM ERR 6") return "Communication error (check wiring / baud rate)";
+  if(/^COMM ERR\s+\d+$/.test(u)) return "Communication error with sensor";
+  if(/^ALM\s+0X[0-9A-F]+$/.test(u)) return "Internal sensor alarm reported";
+  return s;
+}
 function updateAlarmBar(count,items){
   const n=Number(count||0);
   const bar=$("alarmBar");
@@ -759,7 +775,7 @@ function updateAlarmBar(count,items){
   bar.classList.add("show");
   $("alarmBarCount").textContent=n===1?"1 Active Alarm":(n+" Active Alarms");
   const first=(Array.isArray(items)&&items.length)?items[0]:null;
-  $("alarmBarText").textContent=first?(" — "+first.label+(n>1?" (+"+(n-1)+" more)":"")):" — Open Alarms to inspect.";
+  $("alarmBarText").textContent=first?(" — "+friendlyAlarmLabel(first.label)+(n>1?" (+"+(n-1)+" more)":"")):" — Open Alarms to inspect.";
 }
 function isFocusedInside(el){
   return el && (document.activeElement===el || el.contains(document.activeElement));
@@ -820,7 +836,7 @@ function renderAlarms(el,data){
       map.set(key,g);
       groups.push(g);
     }
-    map.get(key).labels.push(a.label);
+    map.get(key).labels.push(friendlyAlarmLabel(a.label));
   });
   el.innerHTML=groups.map(g=>{
     const title=g.sensor?('<span class="sub" style="font-weight:600">'+esc(g.sensor)+'</span>'):"";
