@@ -833,7 +833,7 @@ function renderAlarms(el,data){
 }
 
 function renderState(s){
-  const linkOk=(s.linkState===1);
+  const linkOk=(s.linkState!==0 && s.linkState!==6);
   setOffline(!linkOk);
 
   acqActive=!!s.acqActive;
