@@ -1026,6 +1026,7 @@ void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
             if (ConfigNvm_Load(AppConfig_GetMutable()))
             {
                 AppCore_ApplyConfig();
+                EspLinkDispatch_NotifyWirelessCfgChanged();
                 rspHdr->status = (uint8_t)ESP_ST_OK;
             }
             else

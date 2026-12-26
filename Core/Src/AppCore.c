@@ -203,8 +203,6 @@ void AppCore_ApplyConfig(void)
         AlarmManager_ClearPort(i);
     }
 
-    EspLinkDispatch_NotifyWirelessCfgChanged();
-
     /* Inicialización selectiva y genérica de drivers activos */
     for (uint8_t i = 0U; i < s_initHookCount; i++)
     {

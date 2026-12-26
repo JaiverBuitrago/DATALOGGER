@@ -346,12 +346,10 @@ void WirelessMgr_Init(void)
     memset(s_blePeers, 0, sizeof(s_blePeers));
 }
 
-static bool IsConfigDifferent(const EspWirelessCfgRsp_t *cfg)
+static bool IsWifiConfigDifferent(const EspWirelessCfgRsp_t *cfg)
 {
     bool wantWifi = ((cfg->flags & ESP_CLIENT_WL_CFG_WIFI_EN) != 0U);
-    bool wantBle  = ((cfg->flags & ESP_CLIENT_WL_CFG_BLE_EN) != 0U);
-
-    if ((wantWifi != s_wifiUp) || (wantBle != s_bleUp))
+    if (wantWifi != s_wifiUp)
     {
         return true;
     }
@@ -366,6 +364,17 @@ static bool IsConfigDifferent(const EspWirelessCfgRsp_t *cfg)
         {
             return true;
         }
+    }
+
+    return false;
+}
+
+static bool IsBleConfigDifferent(const EspWirelessCfgRsp_t *cfg)
+{
+    bool wantBle = ((cfg->flags & ESP_CLIENT_WL_CFG_BLE_EN) != 0U);
+    if (wantBle != s_bleUp)
+    {
+        return true;
     }
 
     if (wantBle)
@@ -387,16 +396,33 @@ void WirelessMgr_ApplyConfig(const EspWirelessCfgRsp_t *cfg)
         return;
     }
 
-    if ((cfg->desiredCfgSeq == s_appliedSeq) &&
-        ((s_lastErr != WL_ERR_NONE) || !IsConfigDifferent(cfg)))
+    bool wifiDiff = IsWifiConfigDifferent(cfg);
+    bool bleDiff  = IsBleConfigDifferent(cfg);
+
+    if (!wifiDiff && !bleDiff && (s_lastErr == WL_ERR_NONE))
     {
+        s_appliedSeq = cfg->desiredCfgSeq;
         return;
     }
 
+    bool retryWifi = wifiDiff || (s_lastErr == WL_ERR_WIFI_MODE) || (s_lastErr == WL_ERR_WIFI_START);
+    bool retryBle  = bleDiff || ((s_lastErr != WL_ERR_NONE) && !retryWifi);
+
     s_lastErr = WL_ERR_NONE;
-    (void)ApplyWifi(cfg);
-    (void)ApplyBle(cfg);
-    s_appliedSeq = cfg->desiredCfgSeq;
+    bool ok = true;
+    if (retryWifi)
+    {
+        ok = ApplyWifi(cfg) && ok;
+    }
+    if (retryBle)
+    {
+        ok = ApplyBle(cfg) && ok;
+    }
+
+    if (ok)
+    {
+        s_appliedSeq = cfg->desiredCfgSeq;
+    }
 }
 
 void WirelessMgr_GetStatus(EspWirelessSyncReq_t *out)
