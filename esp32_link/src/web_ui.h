@@ -191,9 +191,16 @@ tr:last-child td{border-bottom:none}
 .comm-note{margin:0 0 12px;padding:9px 12px;border-radius:var(--r-sm);background:var(--info-bg);border:1px solid var(--info-bd);color:var(--text);font-size:12.5px}
 
 /* Raw Command Console */
-.raw-controls{display:flex;gap:8px;align-items:stretch;flex-wrap:wrap;margin-bottom:10px}
+.raw-init-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.raw-init-chk{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--text);cursor:pointer;white-space:nowrap;flex:0 0 auto}
+.raw-init-chk input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:var(--accent);cursor:pointer}
+.raw-init-row input[type=text]{flex:1 1 160px;min-width:0;font-family:var(--mono)}
+.raw-init-row select{flex:0 0 92px;width:auto}
+.raw-controls{display:flex;gap:8px;align-items:stretch;flex-wrap:wrap;margin-bottom:8px}
 .raw-controls input[type=text]{flex:1 1 200px;min-width:0;font-family:var(--mono)}
-.raw-controls select{flex:0 0 104px;width:auto}
+.raw-controls select{flex:0 0 96px;width:auto}
+.raw-preview{margin:0 0 10px;padding:7px 10px;border-radius:var(--r-sm);background:var(--panel2);border:1px solid var(--border);color:var(--muted);font-family:var(--mono);font-size:12px;line-height:1.4;word-break:break-word;overflow-wrap:anywhere}
+.raw-preview.err{background:var(--err-bg);border-color:var(--err-bd);color:var(--err-txt)}
 .raw-log{background:var(--panel2);border:1px solid var(--border);border-radius:var(--r-sm);padding:10px;height:240px;overflow-y:auto;font-family:var(--mono);font-size:12px;line-height:1.45;word-break:break-word;overflow-wrap:anywhere}
 .raw-empty{color:var(--muted);font-family:var(--font);font-size:12.5px;text-align:center;padding:20px 8px}
 .log-line{display:flex;align-items:flex-start;gap:8px;padding:4px 0;border-bottom:1px solid var(--border)}
@@ -282,9 +289,12 @@ tr:last-child td{border-bottom:none}
   .subtabs{padding:8px 12px 0;gap:4px}
   .subtab{flex:1;min-height:44px;text-align:center;justify-content:center}
   .modal-body{padding:14px 14px calc(18px + env(safe-area-inset-bottom))}
-  .raw-controls input[type=text]{flex:1 1 100%}
-  .raw-controls select{flex:1 1 100px}
-  .raw-controls .btn{flex:1 1 90px}
+  .raw-init-chk{min-height:44px}
+  .raw-init-row input[type=text]{flex:1 1 140px;min-height:44px}
+  .raw-init-row select{flex:0 0 92px;min-height:44px}
+  .raw-controls input[type=text]{flex:1 1 100%;min-height:44px}
+  .raw-controls select{flex:1 1 92px;min-height:44px}
+  .raw-controls .btn{flex:1 1 90px;min-height:44px}
   .raw-log{height:210px}
 }
 </style>
@@ -658,8 +668,23 @@ tr:last-child td{border-bottom:none}
 
       <div id="paneRaw" class="subtab-pane" role="tabpanel">
         <div class="comm-note">Direct test command &mdash; not saved to SD card. Works in RUN or STOP.</div>
+        <div class="raw-init-row">
+          <label class="raw-init-chk" for="rawInitEn">
+            <input type="checkbox" id="rawInitEn">
+            <span>InitCmd</span>
+          </label>
+          <input type="text" id="rawInitInput" placeholder="e.g. AA" maxlength="320" autocomplete="off" aria-label="Init command prefix">
+          <select id="rawInitMode" aria-label="Init command input mode">
+            <option value="HEX" selected>HEX</option>
+            <option value="ASCII">ASCII</option>
+          </select>
+        </div>
         <div class="raw-controls">
-          <input type="text" id="rawCmdInput" placeholder="Enter command (e.g. *IDN? or STATUS)" maxlength="256" autocomplete="off">
+          <input type="text" id="rawCmdInput" placeholder="Enter command (e.g. *IDN? or STATUS)" maxlength="320" autocomplete="off">
+          <select id="rawCmdMode" aria-label="Command input mode">
+            <option value="ASCII" selected>ASCII</option>
+            <option value="HEX">HEX</option>
+          </select>
           <select id="rawLineEnding" aria-label="Line ending">
             <option value="CR">CR (\r)</option>
             <option value="LF">LF (\n)</option>
@@ -669,6 +694,7 @@ tr:last-child td{border-bottom:none}
           <button type="button" class="btn pri" id="btnSendRaw">Send</button>
           <button type="button" class="btn" id="btnClearRaw">Clear</button>
         </div>
+        <div id="rawPreview" class="raw-preview" aria-live="polite">TX empty (0/64) &mdash; enter command bytes.</div>
         <div id="rawLog" class="raw-log" aria-live="polite"></div>
       </div>
     </div>
@@ -693,6 +719,9 @@ let pollBusy=false, pollTimer=null, toastTimer=null, pauseUntil=0, pollFailCount
 let activeCfgPort=null;
 let rawLogByPort={};
 let rawBusy=false;
+let rawInitUserEdited=false;
+let rawLineEndUserEdited=false;
+const THERMO_DEFAULT_INIT={THERMO42C:"AA",THERMO43C:"AB",THERMO48C:"B0",THERMO48I:"B1",THERMO49C:"B1",THERMO49I:"B2"};
 
 function esc(s){
   return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1068,9 +1097,50 @@ function fillCommForm(d){
   $("cfgRemotePort").value=String(d.remotePort!=null?d.remotePort:0);
   $("cfgLocalPort").value=String(d.localPort!=null?d.localPort:0);
 }
+function defaultInitCmdForPort(portIdx,nodeIdOverride){
+  const idx=Number(portIdx);
+  const drvSel=$("p_drv_"+idx);
+  const p=lastPorts.find(x=>Number(x.port)===idx);
+  const drvId=drvSel?Number(drvSel.value):(p?Number(p.driverId):0);
+  const drvObj=drivers.find(d=>Number(d.id)===drvId);
+  if(!drvObj || Number(drvObj.id)===0) return null;
+  const norm=String(drvObj.name||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+  const baseHex=THERMO_DEFAULT_INIT[norm];
+  if(!baseHex) return null;
+  const rawNid=(nodeIdOverride!==undefined && nodeIdOverride!==null && nodeIdOverride!=="")?nodeIdOverride:(p && p.nodeId!=null?p.nodeId:null);
+  if(rawNid!==null && rawNid!==""){
+    const nid=Number(rawNid);
+    if(Number.isInteger(nid) && nid>=0 && nid<=127){
+      if((p && p.customNodeId) || nid>0){
+        return (0x80+nid).toString(16).toUpperCase().padStart(2,"0");
+      }
+    }
+  }
+  return baseHex;
+}
+function applyRawDefaultsForPort(portIdx,nodeIdOverride){
+  const initHex=defaultInitCmdForPort(portIdx,nodeIdOverride);
+  if(!rawInitUserEdited){
+    if(initHex){
+      $("rawInitEn").checked=true;
+      $("rawInitInput").value=initHex;
+      $("rawInitMode").value="HEX";
+    }else{
+      $("rawInitEn").checked=false;
+      $("rawInitInput").value="";
+      $("rawInitMode").value="HEX";
+    }
+  }
+  if(!rawLineEndUserEdited){
+    $("rawLineEnding").value=initHex?"CR":"CRLF";
+  }
+  updateRawPreview();
+}
 async function openPortCfg(idx){
   activeCfgPort=Number(idx);
   commDirty=false;
+  rawInitUserEdited=false;
+  rawLineEndUserEdited=false;
   const name=PORT_NAMES[activeCfgPort]||("PORT_"+activeCfgPort);
   const drvSel=$("p_drv_"+activeCfgPort);
   const p=lastPorts.find(x=>x.port===activeCfgPort);
@@ -1079,6 +1149,9 @@ async function openPortCfg(idx){
   const sensorLabel=(drvObj&&drvObj.id!==0)?friendlyDriverName(drvObj.name):"No sensor";
   $("portCfgTitle").textContent=name+" — "+sensorLabel;
   applyCommFieldVisibility(activeCfgPort);
+  $("rawCmdInput").value="";
+  $("rawCmdMode").value="ASCII";
+  applyRawDefaultsForPort(activeCfgPort,null);
   $("commStatusNote").textContent="Loading communication parameters...";
   $("btnSaveComm").disabled=true;
   setPortCfgSubtab("comm");
@@ -1088,6 +1161,7 @@ async function openPortCfg(idx){
     const d=await api("/api/port/comm?port="+encodeURIComponent(activeCfgPort));
     if(activeCfgPort===Number(idx)){
       fillCommForm(d||{});
+      if(d && d.nodeId!=null) applyRawDefaultsForPort(activeCfgPort,d.nodeId);
       commDirty=false;
       $("commStatusNote").textContent="Parameters loaded from active configuration.";
       $("btnSaveComm").disabled=false;
@@ -1103,6 +1177,104 @@ function closePortCfg(){
   $("portCfgModal").classList.remove("show");
   activeCfgPort=null;
   commDirty=false;
+}
+function parseHexBytes(str){
+  const s=String(str??"").trim();
+  if(!s) return {ok:true,bytes:[]};
+  const tokens=s.split(/[\s,:]+/).filter(Boolean);
+  const out=[];
+  for(let i=0;i<tokens.length;i++){
+    let t=tokens[i];
+    if(t.startsWith("0x")||t.startsWith("0X")){
+      t=t.slice(2);
+      if(!t.length) return {ok:false,bytes:[],error:"Bare 0x prefix"};
+    }
+    if(/[^0-9a-fA-F]/.test(t)) return {ok:false,bytes:[],error:"Invalid hex character"};
+    if((t.length%2)!==0) return {ok:false,bytes:[],error:"Odd hex nibble count"};
+    for(let j=0;j<t.length;j+=2){
+      out.push(parseInt(t.slice(j,j+2),16));
+    }
+  }
+  return {ok:true,bytes:out};
+}
+function utf8Bytes(str){
+  const s=String(str??"");
+  if(typeof TextEncoder!=="undefined") return Array.from(new TextEncoder().encode(s));
+  const out=[];
+  for(let i=0;i<s.length;i++){
+    const c=s.charCodeAt(i);
+    if(c<0x80){out.push(c);}
+    else if(c<0x800){out.push(0xC0|(c>>6),0x80|(c&0x3F));}
+    else{out.push(0xE0|(c>>12),0x80|((c>>6)&0x3F),0x80|(c&0x3F));}
+  }
+  return out;
+}
+function bytesToHex(bytes){
+  return (bytes||[]).map(b=>Number(b&0xFF).toString(16).toUpperCase().padStart(2,"0")).join(" ");
+}
+function fmtDisplayBytes(str){
+  const s=String(str??"");
+  let out="";
+  for(let i=0;i<s.length;i++){
+    const code=s.charCodeAt(i);
+    if((code<0x20 && code!==0x0D && code!==0x0A && code!==0x09) || (code>=0x7F && code<=0xFF)){
+      out+="<"+code.toString(16).toUpperCase().padStart(2,"0")+">";
+    }else{
+      out+=s[i];
+    }
+  }
+  return out;
+}
+function buildRawTxBytes(){
+  const bytes=[];
+  if($("rawInitEn").checked){
+    const initStr=$("rawInitInput").value;
+    const initMode=$("rawInitMode").value||"HEX";
+    if(initMode==="HEX"){
+      const r=parseHexBytes(initStr);
+      if(!r.ok) return {ok:false,bytes:[],error:"InitCmd: "+r.error};
+      for(let i=0;i<r.bytes.length;i++) bytes.push(r.bytes[i]);
+    }else{
+      const b=utf8Bytes(initStr);
+      for(let i=0;i<b.length;i++) bytes.push(b[i]);
+    }
+  }
+  const cmdStr=$("rawCmdInput").value;
+  const cmdMode=$("rawCmdMode").value||"ASCII";
+  if(cmdMode==="HEX"){
+    const r=parseHexBytes(cmdStr);
+    if(!r.ok) return {ok:false,bytes:[],error:"Command: "+r.error};
+    for(let i=0;i<r.bytes.length;i++) bytes.push(r.bytes[i]);
+  }else{
+    const b=utf8Bytes(cmdStr);
+    for(let i=0;i<b.length;i++) bytes.push(b[i]);
+  }
+  const le=$("rawLineEnding").value||"CRLF";
+  if(le==="CR") bytes.push(0x0D);
+  else if(le==="LF") bytes.push(0x0A);
+  else if(le==="CRLF"){bytes.push(0x0D,0x0A);}
+  if(bytes.length<1) return {ok:false,bytes:[],error:"TX empty (0/64) — enter command bytes."};
+  if(bytes.length>64) return {ok:false,bytes:bytes,error:"TX overflow ("+bytes.length+"/64) — max 64 bytes."};
+  return {ok:true,bytes:bytes,error:""};
+}
+function updateRawPreview(){
+  const pv=$("rawPreview");
+  const btn=$("btnSendRaw");
+  const cmdInput=$("rawCmdInput");
+  if(cmdInput){
+    cmdInput.placeholder=($("rawCmdMode").value==="HEX")?"e.g. 6E 6F or AA6E6F0D":"Enter command (e.g. *IDN? or STATUS)";
+  }
+  if(!pv) return;
+  const tx=buildRawTxBytes();
+  if(!tx.ok){
+    pv.classList.add("err");
+    pv.textContent=tx.error;
+    if(btn && !rawBusy) btn.disabled=true;
+  }else{
+    pv.classList.remove("err");
+    pv.textContent="TX bytes ("+tx.bytes.length+"/64): "+bytesToHex(tx.bytes);
+    if(btn && !rawBusy) btn.disabled=false;
+  }
 }
 function pushRawLog(port,dir,text){
   const k=String(port);
@@ -1133,28 +1305,36 @@ function renderRawLog(port){
 }
 async function sendRawCmd(){
   if(rawBusy || activeCfgPort===null) return;
-  const cmd=$("rawCmdInput").value;
-  if(!cmd || !cmd.trim()) return;
+  const tx=buildRawTxBytes();
+  if(!tx.ok){updateRawPreview();return;}
   const port=activeCfgPort;
+  const cmd=$("rawCmdInput").value;
+  const mode=$("rawCmdMode").value||"ASCII";
+  const initEn=$("rawInitEn").checked;
+  const initCmd=initEn?$("rawInitInput").value:"";
+  const initMode=$("rawInitMode").value||"HEX";
   const lineEnding=$("rawLineEnding").value||"CRLF";
   rawBusy=true;
   $("btnSendRaw").disabled=true;
-  pushRawLog(port,"TX",cmd+" ["+lineEnding+"]");
+  const localHex=bytesToHex(tx.bytes);
   try{
-    const r=await api("/api/port/cmd","POST",{port:port,cmd:cmd,lineEnding:lineEnding,timeoutMs:2000});
+    const r=await api("/api/port/cmd","POST",{port:port,cmd:cmd,mode:mode,initCmd:initCmd,initMode:initMode,lineEnding:lineEnding,timeoutMs:2000});
+    const txShown=(r && r.txHex)?r.txHex:localHex;
+    pushRawLog(port,"TX",txShown);
     const elapsed=(r && r.elapsedMs!=null)?" ("+r.elapsedMs+" ms)":"";
     if(r && r.status==="OK"){
-      pushRawLog(port,"RX",(r.rx!==undefined?r.rx:"")+elapsed);
+      pushRawLog(port,"RX",fmtDisplayBytes(r.rx!==undefined?r.rx:"")+elapsed);
     }else if(r && r.status==="TIMEOUT"){
-      pushRawLog(port,"ERR","TIMEOUT"+elapsed+(r.rx?" | "+r.rx:""));
+      pushRawLog(port,"ERR","TIMEOUT"+elapsed+(r.rx?" | "+fmtDisplayBytes(r.rx):""));
     }else{
-      pushRawLog(port,"ERR",(r && r.rx?r.rx:"Command error")+elapsed);
+      pushRawLog(port,"ERR",(r && r.rx?fmtDisplayBytes(r.rx):"Command error")+elapsed);
     }
   }catch(e){
+    pushRawLog(port,"TX",localHex);
     pushRawLog(port,"ERR",e.message||"Request failed");
   }finally{
     rawBusy=false;
-    $("btnSendRaw").disabled=false;
+    updateRawPreview();
   }
 }
 async function loadWireless(force){
@@ -1407,6 +1587,12 @@ $("btnSaveComm").addEventListener("click",async()=>{
 });
 $("btnSendRaw").addEventListener("click",sendRawCmd);
 $("rawCmdInput").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();sendRawCmd();}});
+$("rawInitEn").addEventListener("change",()=>{rawInitUserEdited=true;updateRawPreview();});
+$("rawInitInput").addEventListener("input",()=>{rawInitUserEdited=true;updateRawPreview();});
+$("rawInitMode").addEventListener("change",()=>{rawInitUserEdited=true;updateRawPreview();});
+$("rawCmdInput").addEventListener("input",updateRawPreview);
+$("rawCmdMode").addEventListener("change",updateRawPreview);
+$("rawLineEnding").addEventListener("change",()=>{rawLineEndUserEdited=true;updateRawPreview();});
 $("btnClearRaw").addEventListener("click",()=>{
   if(activeCfgPort===null) return;
   rawLogByPort[String(activeCfgPort)]=[];

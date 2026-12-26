@@ -33,7 +33,7 @@
 #define WEB_HTTP_PORT              (80U)
 #define WEB_DEFERRED_DELAY_MS      (300UL)
 #define WEB_JSON_BUF_SIZE          (2048U)
-#define WEB_BODY_BUF_SIZE          (512U)
+#define WEB_BODY_BUF_SIZE          (1024U)
 #define WEB_TOTAL_PORTS            (10L)
 #define WEB_CMD_MAX_TIMEOUT_MS     (3000UL)
 #define WEB_CMD_POLL_STEP_MS       (20UL)
@@ -65,7 +65,9 @@ static EspWirelessSyncReq_t s_wlReq;
 static EspWirelessCfgRsp_t  s_wlCfg;
 static EspWirelessDev_t     s_wlDevs[ESP_CLIENT_WIRELESS_MAX_DEVS];
 static EspPortComm_t        s_portComm;
-static char                 s_cmdBuf[ESP_CLIENT_CUSTOM_CMD_MAX + 1U];
+static char                 s_cmdRawBuf[384U];
+static char                 s_initRawBuf[384U];
+static uint8_t              s_cmdTxBuf[ESP_CLIENT_CUSTOM_CMD_MAX];
 static uint8_t              s_cmdRspBuf[ESP_CLIENT_CUSTOM_RSP_MAX + 1U];
 
 /* Embedded Web UI is served from web_ui.h (INDEX_HTML in PROGMEM). */
@@ -136,7 +138,7 @@ static void JsonAppendEscapedStr(char *buf, size_t cap, size_t *pos,
                 case '\r': JsonAppendRaw(buf, cap, pos, "\\r");  break;
                 case '\t': JsonAppendRaw(buf, cap, pos, "\\t");  break;
                 default:
-                    if (c < 0x20U)
+                    if ((c < 0x20U) || (c >= 0x7FU))
                     {
                         JsonAppendf(buf, cap, pos, "\\u%04x", (unsigned)c);
                     }
@@ -270,11 +272,15 @@ static const char *JsonFindValue(const char *json, const char *key)
     return NULL;
 }
 
-static bool ParseJsonStrVal(const char *val, char *out, size_t outCap)
+static bool ParseJsonStrVal(const char *val, char *out, size_t outCap, bool *truncated = NULL)
 {
     if ((val == NULL) || (*val != '"') || (out == NULL) || (outCap == 0U))
     {
         return false;
+    }
+    if (truncated != NULL)
+    {
+        *truncated = false;
     }
     val++;
     size_t pos = 0U;
@@ -300,6 +306,10 @@ static bool ParseJsonStrVal(const char *val, char *out, size_t outCap)
         if (pos + 1U < outCap)
         {
             out[pos++] = c;
+        }
+        else if (truncated != NULL)
+        {
+            *truncated = true;
         }
     }
     out[pos] = '\0';
@@ -330,11 +340,15 @@ static bool ParseBoolToken(const char *s, bool *out)
     return false;
 }
 
-static bool GetParamStr(bool isJson, const char *key, char *out, size_t outCap)
+static bool GetParamStr(bool isJson, const char *key, char *out, size_t outCap, bool *truncated = NULL)
 {
     if ((out == NULL) || (outCap == 0U))
     {
         return false;
+    }
+    if (truncated != NULL)
+    {
+        *truncated = false;
     }
     out[0] = '\0';
 
@@ -343,7 +357,7 @@ static bool GetParamStr(bool isJson, const char *key, char *out, size_t outCap)
         const char *val = JsonFindValue(s_bodyBuf, key);
         if (val != NULL)
         {
-            return ParseJsonStrVal(val, out, outCap);
+            return ParseJsonStrVal(val, out, outCap, truncated);
         }
         return false;
     }
@@ -355,6 +369,10 @@ static bool GetParamStr(bool isJson, const char *key, char *out, size_t outCap)
         if (len >= outCap)
         {
             len = outCap - 1U;
+            if (truncated != NULL)
+            {
+                *truncated = true;
+            }
         }
         if (len > 0U)
         {
@@ -971,7 +989,7 @@ static void JsonAppendEscapedBytes(char *buf, size_t cap, size_t *pos,
                 case '\r': JsonAppendRaw(buf, cap, pos, "\\r");  break;
                 case '\t': JsonAppendRaw(buf, cap, pos, "\\t");  break;
                 default:
-                    if (c < 0x20U)
+                    if ((c < 0x20U) || (c >= 0x7FU))
                     {
                         JsonAppendf(buf, cap, pos, "\\u%04x", (unsigned)c);
                     }
@@ -1168,6 +1186,93 @@ static void HandlePostPortComm(void)
     SendJson(200, s_jsonBuf);
 }
 
+static int HexNibbleVal(char c)
+{
+    if ((c >= '0') && (c <= '9'))
+    {
+        return (int)(c - '0');
+    }
+    if ((c >= 'a') && (c <= 'f'))
+    {
+        return (int)(c - 'a' + 10);
+    }
+    if ((c >= 'A') && (c <= 'F'))
+    {
+        return (int)(c - 'A' + 10);
+    }
+    return -1;
+}
+
+static bool IsHexDelim(char c)
+{
+    return (c == ' ') || (c == '\t') || (c == '\r') ||
+           (c == '\n') || (c == ',') || (c == ':');
+}
+
+/* Returns 0 on OK, -1 on invalid syntax, -2 on overflow (> maxOut). */
+static int ParseHexBytes(const char *src, uint8_t *out, size_t maxOut, size_t *outLen)
+{
+    if ((src == NULL) || (out == NULL) || (outLen == NULL))
+    {
+        return -1;
+    }
+
+    size_t len = 0U;
+    const char *p = src;
+    while (*p != '\0')
+    {
+        while (IsHexDelim(*p))
+        {
+            p++;
+        }
+        if (*p == '\0')
+        {
+            break;
+        }
+
+        const char *tokStart = p;
+        if ((p[0] == '0') && ((p[1] == 'x') || (p[1] == 'X')))
+        {
+            p += 2;
+            if (IsHexDelim(*p) || (*p == '\0'))
+            {
+                return -1;
+            }
+            tokStart = p;
+        }
+
+        size_t nibbles = 0U;
+        while ((*p != '\0') && !IsHexDelim(*p))
+        {
+            if (HexNibbleVal(*p) < 0)
+            {
+                return -1;
+            }
+            nibbles++;
+            p++;
+        }
+
+        if ((nibbles == 0U) || ((nibbles & 1U) != 0U))
+        {
+            return -1;
+        }
+
+        for (size_t i = 0U; i < nibbles; i += 2U)
+        {
+            if (len >= maxOut)
+            {
+                return -2;
+            }
+            int hi = HexNibbleVal(tokStart[i]);
+            int lo = HexNibbleVal(tokStart[i + 1U]);
+            out[len++] = (uint8_t)(((unsigned)hi << 4) | (unsigned)lo);
+        }
+    }
+
+    *outLen = len;
+    return 0;
+}
+
 static void HandlePostPortCmd(void)
 {
     bool isJson = LoadPlainBody();
@@ -1179,9 +1284,51 @@ static void HandlePostPortCmd(void)
         return;
     }
 
-    if (!GetParamStr(isJson, "cmd", s_cmdBuf, sizeof(s_cmdBuf)) || (s_cmdBuf[0] == '\0'))
+    char modeStr[12];
+    bool cmdModeHex = false;
+    if (GetParamStr(isJson, "mode", modeStr, sizeof(modeStr)) && (modeStr[0] != '\0'))
     {
-        SendError(400, "missing cmd", 2);
+        if (strcasecmp(modeStr, "HEX") == 0)
+        {
+            cmdModeHex = true;
+        }
+        else if (strcasecmp(modeStr, "ASCII") != 0)
+        {
+            SendError(400, "invalid mode", 4);
+            return;
+        }
+    }
+
+    char initModeStr[12];
+    bool initModeHex = true;
+    if (GetParamStr(isJson, "initMode", initModeStr, sizeof(initModeStr)) && (initModeStr[0] != '\0'))
+    {
+        if (strcasecmp(initModeStr, "ASCII") == 0)
+        {
+            initModeHex = false;
+        }
+        else if (strcasecmp(initModeStr, "HEX") != 0)
+        {
+            SendError(400, "invalid initMode", 5);
+            return;
+        }
+    }
+
+    bool initTrunc = false;
+    s_initRawBuf[0] = '\0';
+    (void)GetParamStr(isJson, "initCmd", s_initRawBuf, sizeof(s_initRawBuf), &initTrunc);
+    if (initTrunc)
+    {
+        SendError(400, "initCmd too long", 9);
+        return;
+    }
+
+    bool cmdTrunc = false;
+    s_cmdRawBuf[0] = '\0';
+    (void)GetParamStr(isJson, "cmd", s_cmdRawBuf, sizeof(s_cmdRawBuf), &cmdTrunc);
+    if (cmdTrunc)
+    {
+        SendError(400, "cmd too long", 10);
         return;
     }
 
@@ -1212,17 +1359,87 @@ static void HandlePostPortCmd(void)
         }
     }
 
-    size_t cmdLen = strlen(s_cmdBuf);
+    size_t txLen = 0U;
+    if (initModeHex)
+    {
+        size_t initLen = 0U;
+        int rc = ParseHexBytes(s_initRawBuf, s_cmdTxBuf, sizeof(s_cmdTxBuf), &initLen);
+        if (rc == -2)
+        {
+            SendError(400, "tx payload exceeds 64 bytes", 6);
+            return;
+        }
+        if (rc != 0)
+        {
+            SendError(400, "invalid initCmd hex", 7);
+            return;
+        }
+        txLen = initLen;
+    }
+    else
+    {
+        size_t initLen = strlen(s_initRawBuf);
+        if (initLen > sizeof(s_cmdTxBuf))
+        {
+            SendError(400, "tx payload exceeds 64 bytes", 6);
+            return;
+        }
+        if (initLen > 0U)
+        {
+            memcpy(s_cmdTxBuf, s_initRawBuf, initLen);
+            txLen = initLen;
+        }
+    }
+
+    if (cmdModeHex)
+    {
+        size_t cmdLen = 0U;
+        int rc = ParseHexBytes(s_cmdRawBuf, s_cmdTxBuf + txLen,
+                               sizeof(s_cmdTxBuf) - txLen, &cmdLen);
+        if (rc == -2)
+        {
+            SendError(400, "tx payload exceeds 64 bytes", 6);
+            return;
+        }
+        if (rc != 0)
+        {
+            SendError(400, "invalid cmd hex", 8);
+            return;
+        }
+        txLen += cmdLen;
+    }
+    else
+    {
+        size_t cmdLen = strlen(s_cmdRawBuf);
+        if (cmdLen > (sizeof(s_cmdTxBuf) - txLen))
+        {
+            SendError(400, "tx payload exceeds 64 bytes", 6);
+            return;
+        }
+        if (cmdLen > 0U)
+        {
+            memcpy(s_cmdTxBuf + txLen, s_cmdRawBuf, cmdLen);
+            txLen += cmdLen;
+        }
+    }
+
     size_t sufLen = strlen(suffix);
-    if (cmdLen > ESP_CLIENT_CUSTOM_CMD_MAX)
+    if (sufLen > (sizeof(s_cmdTxBuf) - txLen))
     {
-        cmdLen = ESP_CLIENT_CUSTOM_CMD_MAX;
+        SendError(400, "tx payload exceeds 64 bytes", 6);
+        return;
     }
-    for (size_t i = 0U; (i < sufLen) && (cmdLen < ESP_CLIENT_CUSTOM_CMD_MAX); i++)
+    if (sufLen > 0U)
     {
-        s_cmdBuf[cmdLen++] = suffix[i];
+        memcpy(s_cmdTxBuf + txLen, suffix, sufLen);
+        txLen += sufLen;
     }
-    s_cmdBuf[cmdLen] = '\0';
+
+    if (txLen == 0U)
+    {
+        SendError(400, "empty command payload", 2);
+        return;
+    }
 
     long timeoutArg = 500;
     (void)GetParamInt(isJson, "timeoutMs", &timeoutArg);
@@ -1238,8 +1455,8 @@ static void HandlePostPortCmd(void)
 
     uint32_t startMs = millis();
     EspClientResult_t res = EspClient_PortCustomCmd((uint8_t)portIdx,
-                                                    (const uint8_t *)s_cmdBuf,
-                                                    (uint16_t)cmdLen,
+                                                    s_cmdTxBuf,
+                                                    (uint16_t)txLen,
                                                     (uint16_t)timeoutMs);
     if (res != ESP_CLI_OK)
     {
@@ -1291,9 +1508,18 @@ static void HandlePostPortCmd(void)
     JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos,
                 "{\"ok\":true,\"status\":\"%s\",\"rx\":", stStr);
     JsonAppendEscapedBytes(s_jsonBuf, sizeof(s_jsonBuf), &pos, s_cmdRspBuf, rspLen);
+    JsonAppendRaw(s_jsonBuf, sizeof(s_jsonBuf), &pos, ",\"txHex\":\"");
+    for (size_t i = 0U; i < txLen; i++)
+    {
+        if (i > 0U)
+        {
+            JsonAppendChar(s_jsonBuf, sizeof(s_jsonBuf), &pos, ' ');
+        }
+        JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos, "%02X", (unsigned)s_cmdTxBuf[i]);
+    }
     JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos,
-                ",\"elapsedMs\":%lu,\"savedToSd\":false}",
-                (unsigned long)elapsedMs);
+                "\",\"txLen\":%lu,\"elapsedMs\":%lu,\"savedToSd\":false}",
+                (unsigned long)txLen, (unsigned long)elapsedMs);
     SendJson(200, s_jsonBuf);
 }
 

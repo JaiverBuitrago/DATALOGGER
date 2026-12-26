@@ -314,7 +314,45 @@ class MockState:
             }
 
 
-def _mock_port_cmd_response(driver_id: int, cmd: str, timeout_ms: int) -> tuple[str, str, int]:
+CUSTOM_CMD_MAX = 64
+_HEX_DELIMS = set(" \t\r\n,:")
+_HEX_DIGITS = set("0123456789abcdefABCDEF")
+
+
+def _parse_hex_bytes(src: str, max_len: int) -> bytes:
+    out = bytearray()
+    n = len(src)
+    i = 0
+    while i < n:
+        while i < n and src[i] in _HEX_DELIMS:
+            i += 1
+        if i >= n:
+            break
+        if src[i] == "0" and i + 1 < n and src[i + 1] in ("x", "X"):
+            i += 2
+            if i >= n or src[i] in _HEX_DELIMS:
+                raise ValueError("bare 0x prefix")
+        start = i
+        while i < n and src[i] not in _HEX_DELIMS:
+            if src[i] not in _HEX_DIGITS:
+                raise ValueError(f"invalid hex char: {src[i]!r}")
+            i += 1
+        nibbles = i - start
+        if nibbles == 0 or (nibbles & 1) != 0:
+            raise ValueError("odd hex nibble count")
+        for j in range(start, i, 2):
+            if len(out) >= max_len:
+                raise OverflowError("hex payload exceeds max length")
+            out.append(int(src[j:j + 2], 16))
+    return bytes(out)
+
+
+def _mock_port_cmd_response(driver_id: int, tx_bytes: bytes, timeout_ms: int) -> tuple[str, str, int]:
+    stripped = tx_bytes
+    while stripped and stripped[0] >= 0x80:
+        stripped = stripped[1:]
+    stripped = stripped.rstrip(b"\r\n")
+    cmd = stripped.decode("latin-1")
     upper = cmd.upper()
     if upper == "TIMEOUT":
         return ("TIMEOUT", "", timeout_ms)
@@ -324,10 +362,18 @@ def _mock_port_cmd_response(driver_id: int, cmd: str, timeout_ms: int) -> tuple[
     if 1 <= driver_id <= 4:
         if low == "gas":
             return ("OK", "no 12.4 no2 8.1 nox 20.5 ppb", 22)
+        if low == "no":
+            return ("OK", "no 12.4 ppb", 18)
+        if low == "nox":
+            return ("OK", "nox 20.5 ppb", 18)
+        if low == "so2":
+            return ("OK", "so2 5.3 ppb", 19)
         if low == "o3":
             return ("OK", "o3 34.2 ppb", 19)
         if low == "co":
             return ("OK", "co 0.412 ppm", 19)
+        if low == "flags":
+            return ("OK", "flags 00000000", 17)
         return ("OK", f"OK: {cmd}", 18)
     if driver_id == 5:
         if low in ("t api", "t o3", "t list"):
@@ -503,24 +549,96 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 idx = int(body.get("port", -1))
             except (TypeError, ValueError):
                 idx = -1
+            if not (0 <= idx < len(STATE.ports)):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid port"})
+                return
+
+            raw_mode = body.get("mode", "ASCII")
+            mode = str(raw_mode if raw_mode is not None else "ASCII").upper() or "ASCII"
+            if mode not in ("ASCII", "HEX"):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid mode"})
+                return
+
+            raw_init_mode = body.get("initMode", "HEX")
+            init_mode = str(raw_init_mode if raw_init_mode is not None else "HEX").upper() or "HEX"
+            if init_mode not in ("ASCII", "HEX"):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid initMode"})
+                return
+
+            raw_init = body.get("initCmd", "")
+            init_str = "" if raw_init is None else str(raw_init)
+            raw_cmd = body.get("cmd", "")
+            cmd_str = "" if raw_cmd is None else str(raw_cmd)
+
+            suffix_map = {"CR": b"\r", "LF": b"\n", "CRLF": b"\r\n", "NONE": b""}
+            if "lineEnding" in body and body.get("lineEnding") is not None:
+                le = str(body.get("lineEnding")).upper()
+                if le not in suffix_map:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid lineEnding"})
+                    return
+                suffix = suffix_map[le]
+            else:
+                suffix = b"\r\n"
+
+            try:
+                if init_mode == "HEX":
+                    init_bytes = _parse_hex_bytes(init_str, CUSTOM_CMD_MAX)
+                else:
+                    init_bytes = init_str.encode("utf-8")
+                    if len(init_bytes) > CUSTOM_CMD_MAX:
+                        raise OverflowError("tx payload exceeds 64 bytes")
+            except OverflowError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "tx payload exceeds 64 bytes"})
+                return
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid initCmd hex"})
+                return
+
+            rem = CUSTOM_CMD_MAX - len(init_bytes)
+            try:
+                if mode == "HEX":
+                    cmd_bytes = _parse_hex_bytes(cmd_str, rem)
+                else:
+                    cmd_bytes = cmd_str.encode("utf-8")
+                    if len(cmd_bytes) > rem:
+                        raise OverflowError("tx payload exceeds 64 bytes")
+            except OverflowError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "tx payload exceeds 64 bytes"})
+                return
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid cmd hex"})
+                return
+
+            if len(init_bytes) + len(cmd_bytes) + len(suffix) > CUSTOM_CMD_MAX:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "tx payload exceeds 64 bytes"})
+                return
+
+            tx_bytes = init_bytes + cmd_bytes + suffix
+            if len(tx_bytes) == 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "empty command payload"})
+                return
+
             try:
                 timeout_ms = int(body.get("timeoutMs", 500) or 500)
             except (TypeError, ValueError):
                 timeout_ms = 500
-            cmd = str(body.get("cmd", "")).strip()
+            if timeout_ms <= 0:
+                timeout_ms = 500
+            timeout_ms = min(timeout_ms, 3000)
+
             with STATE.lock:
-                if not (0 <= idx < len(STATE.ports)):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid port index"})
-                    return
                 p = STATE.ports[idx]
                 driver_id = p["driverId"] if p["active"] else 0
-            status, rx, elapsed_ms = _mock_port_cmd_response(driver_id, cmd, timeout_ms)
+            status, rx, elapsed_ms = _mock_port_cmd_response(driver_id, tx_bytes, timeout_ms)
+            tx_hex = " ".join(f"{b:02X}" for b in tx_bytes)
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "ok": True,
                     "status": status,
                     "rx": rx,
+                    "txHex": tx_hex,
+                    "txLen": len(tx_bytes),
                     "elapsedMs": elapsed_ms,
                     "savedToSd": False,
                 },
