@@ -307,6 +307,59 @@ EspClientResult_t EspClient_SetRtc(const EspRtcDateTime_t *dt, uint8_t *outValid
 EspClientResult_t EspClient_SetWirelessConfig(const EspWirelessSetReq_t *req,
                                               uint32_t *outDesiredSeq);
 
+#define ESP_CLIENT_PORT_COMM_LEN     (20U)
+#define ESP_CLIENT_CUSTOM_CMD_MAX    (64U)
+#define ESP_CLIENT_CUSTOM_RSP_MAX    (128U)
+
+/* Matches Core/Inc/PortManager.h PORT_CUSTOM_ST_* */
+#define ESP_CUSTOM_ST_NONE           (0U)
+#define ESP_CUSTOM_ST_PENDING        (1U)
+#define ESP_CUSTOM_ST_OK             (2U)
+#define ESP_CUSTOM_ST_TIMEOUT        (3U)
+#define ESP_CUSTOM_ST_ERROR          (4U)
+
+typedef struct
+{
+    uint8_t  portIdx;
+    uint8_t  transportMode;
+    uint32_t baud;
+    uint8_t  dataBits;   /* 7 or 8 */
+    uint8_t  parity;     /* 0='N', 1='E', 2='O' */
+    uint8_t  stopBits;   /* 1 or 2 */
+    uint16_t nodeId;
+    uint8_t  ethMode;    /* 0=TCP, 1=UDP */
+    uint16_t remotePort;
+    uint16_t localPort;
+    uint8_t  ip[4];
+} EspPortComm_t;
+
+/**
+ * @brief Send ESP_CMD_PORT_CUSTOM_CMD (3 + cmdLen B TX, 0 B RX).
+ */
+EspClientResult_t EspClient_PortCustomCmd(uint8_t portIdx,
+                                          const uint8_t *cmd,
+                                          uint16_t cmdLen,
+                                          uint16_t timeoutMs);
+
+/**
+ * @brief Send ESP_CMD_GET_LAST_CUSTOM_RSP (1 B TX, 3 + rspLen B RX).
+ */
+EspClientResult_t EspClient_GetLastCustomRsp(uint8_t portIdx,
+                                             uint8_t *outStatus,
+                                             uint8_t *outBuf,
+                                             uint16_t outCap,
+                                             uint16_t *outLen);
+
+/**
+ * @brief Send ESP_CMD_GET_PORT_COMM (1 B TX, 20 B LE RX).
+ */
+EspClientResult_t EspClient_GetPortComm(uint8_t portIdx, EspPortComm_t *out);
+
+/**
+ * @brief Send ESP_CMD_SET_PORT_COMM (20 B LE TX, 0 B RX).
+ */
+EspClientResult_t EspClient_SetPortComm(const EspPortComm_t *cfg);
+
 #ifdef __cplusplus
 }
 #endif

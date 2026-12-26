@@ -34,6 +34,9 @@
 #define WEB_DEFERRED_DELAY_MS      (300UL)
 #define WEB_JSON_BUF_SIZE          (2048U)
 #define WEB_BODY_BUF_SIZE          (512U)
+#define WEB_TOTAL_PORTS            (10L)
+#define WEB_CMD_MAX_TIMEOUT_MS     (3000UL)
+#define WEB_CMD_POLL_STEP_MS       (20UL)
 
 typedef enum
 {
@@ -61,6 +64,9 @@ static EspRtcDateTime_t     s_rtc;
 static EspWirelessSyncReq_t s_wlReq;
 static EspWirelessCfgRsp_t  s_wlCfg;
 static EspWirelessDev_t     s_wlDevs[ESP_CLIENT_WIRELESS_MAX_DEVS];
+static EspPortComm_t        s_portComm;
+static char                 s_cmdBuf[ESP_CLIENT_CUSTOM_CMD_MAX + 1U];
+static uint8_t              s_cmdRspBuf[ESP_CLIENT_CUSTOM_RSP_MAX + 1U];
 
 /* Embedded Web UI is served from web_ui.h (INDEX_HTML in PROGMEM). */
 
@@ -852,6 +858,445 @@ static void HandlePostPort(void)
     SendJson(200, s_jsonBuf);
 }
 
+static const char *ParityToStr(uint8_t parity)
+{
+    if (parity == 1U)
+    {
+        return "E";
+    }
+    if (parity == 2U)
+    {
+        return "O";
+    }
+    return "N";
+}
+
+static bool ParseParityStr(const char *s, uint8_t *out)
+{
+    if ((s == NULL) || (out == NULL))
+    {
+        return false;
+    }
+    if ((strcasecmp(s, "N") == 0) || (strcasecmp(s, "NONE") == 0))
+    {
+        *out = 0U;
+        return true;
+    }
+    if ((strcasecmp(s, "E") == 0) || (strcasecmp(s, "EVEN") == 0))
+    {
+        *out = 1U;
+        return true;
+    }
+    if ((strcasecmp(s, "O") == 0) || (strcasecmp(s, "ODD") == 0))
+    {
+        *out = 2U;
+        return true;
+    }
+    return false;
+}
+
+static bool ParseEthModeStr(const char *s, uint8_t *out)
+{
+    if ((s == NULL) || (out == NULL))
+    {
+        return false;
+    }
+    if (strcasecmp(s, "TCP") == 0)
+    {
+        *out = 0U;
+        return true;
+    }
+    if (strcasecmp(s, "UDP") == 0)
+    {
+        *out = 1U;
+        return true;
+    }
+    return false;
+}
+
+static bool ParseIpv4(const char *s, uint8_t out[4])
+{
+    if ((s == NULL) || (out == NULL))
+    {
+        return false;
+    }
+
+    const char *p = s;
+    for (int i = 0; i < 4; i++)
+    {
+        if (!isdigit((unsigned char)*p))
+        {
+            return false;
+        }
+        unsigned long val = 0UL;
+        int digits = 0;
+        while (isdigit((unsigned char)*p))
+        {
+            val = val * 10UL + (unsigned long)(*p - '0');
+            if ((++digits > 3) || (val > 255UL))
+            {
+                return false;
+            }
+            p++;
+        }
+        out[i] = (uint8_t)val;
+        if (i < 3)
+        {
+            if (*p != '.')
+            {
+                return false;
+            }
+            p++;
+        }
+    }
+    return (*p == '\0');
+}
+
+static void JsonAppendEscapedBytes(char *buf, size_t cap, size_t *pos,
+                                   const uint8_t *data, size_t len)
+{
+    JsonAppendChar(buf, cap, pos, '"');
+    if (data != NULL)
+    {
+        for (size_t i = 0U; i < len; i++)
+        {
+            unsigned char c = data[i];
+            switch (c)
+            {
+                case '"':  JsonAppendRaw(buf, cap, pos, "\\\""); break;
+                case '\\': JsonAppendRaw(buf, cap, pos, "\\\\"); break;
+                case '\b': JsonAppendRaw(buf, cap, pos, "\\b");  break;
+                case '\f': JsonAppendRaw(buf, cap, pos, "\\f");  break;
+                case '\n': JsonAppendRaw(buf, cap, pos, "\\n");  break;
+                case '\r': JsonAppendRaw(buf, cap, pos, "\\r");  break;
+                case '\t': JsonAppendRaw(buf, cap, pos, "\\t");  break;
+                default:
+                    if (c < 0x20U)
+                    {
+                        JsonAppendf(buf, cap, pos, "\\u%04x", (unsigned)c);
+                    }
+                    else
+                    {
+                        JsonAppendChar(buf, cap, pos, (char)c);
+                    }
+                    break;
+            }
+        }
+    }
+    JsonAppendChar(buf, cap, pos, '"');
+}
+
+static void HandleGetPortComm(void)
+{
+    if (!s_server.hasArg("port"))
+    {
+        SendError(400, "missing port", 1);
+        return;
+    }
+    const String &portArg = s_server.arg("port");
+    char *endp = NULL;
+    long portIdx = strtol(portArg.c_str(), &endp, 10);
+    if ((endp == portArg.c_str()) || (*endp != '\0') ||
+        (portIdx < 0) || (portIdx >= WEB_TOTAL_PORTS))
+    {
+        SendError(400, "invalid port", 2);
+        return;
+    }
+
+    EspClientResult_t res = EspClient_GetPortComm((uint8_t)portIdx, &s_portComm);
+    if (res != ESP_CLI_OK)
+    {
+        SendSpiError(res);
+        return;
+    }
+
+    size_t pos = 0U;
+    s_jsonBuf[0] = '\0';
+    JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos,
+                "{\"port\":%u,\"transportMode\":%u,\"baud\":%lu,\"dataBits\":%u,"
+                "\"parity\":\"%s\",\"stopBits\":%u,\"nodeId\":%u,"
+                "\"ip\":\"%u.%u.%u.%u\",\"remotePort\":%u,\"localPort\":%u,"
+                "\"ethMode\":\"%s\"}",
+                (unsigned)s_portComm.portIdx,
+                (unsigned)s_portComm.transportMode,
+                (unsigned long)s_portComm.baud,
+                (unsigned)s_portComm.dataBits,
+                ParityToStr(s_portComm.parity),
+                (unsigned)s_portComm.stopBits,
+                (unsigned)s_portComm.nodeId,
+                (unsigned)s_portComm.ip[0],
+                (unsigned)s_portComm.ip[1],
+                (unsigned)s_portComm.ip[2],
+                (unsigned)s_portComm.ip[3],
+                (unsigned)s_portComm.remotePort,
+                (unsigned)s_portComm.localPort,
+                (s_portComm.ethMode == 1U) ? "UDP" : "TCP");
+    SendJson(200, s_jsonBuf);
+}
+
+static void HandlePostPortComm(void)
+{
+    bool isJson = LoadPlainBody();
+    long portIdx = -1;
+    if (!GetParamInt(isJson, "port", &portIdx) ||
+        (portIdx < 0) || (portIdx >= WEB_TOTAL_PORTS))
+    {
+        SendError(400, "invalid port", 1);
+        return;
+    }
+
+    EspClientResult_t res = EspClient_GetPortComm((uint8_t)portIdx, &s_portComm);
+    if (res != ESP_CLI_OK)
+    {
+        SendSpiError(res);
+        return;
+    }
+
+    long val = 0;
+    if (GetParamInt(isJson, "baud", &val))
+    {
+        if (val < 1200 || val > 921600)
+        {
+            SendError(400, "invalid baud", 2);
+            return;
+        }
+        s_portComm.baud = (uint32_t)val;
+    }
+
+    if (GetParamInt(isJson, "dataBits", &val))
+    {
+        if (val != 7 && val != 8)
+        {
+            SendError(400, "invalid dataBits", 3);
+            return;
+        }
+        s_portComm.dataBits = (uint8_t)val;
+    }
+
+    char tok[24];
+    if (GetParamStr(isJson, "parity", tok, sizeof(tok)))
+    {
+        uint8_t p = 0U;
+        if (!ParseParityStr(tok, &p))
+        {
+            SendError(400, "invalid parity", 4);
+            return;
+        }
+        s_portComm.parity = p;
+    }
+
+    if (GetParamInt(isJson, "stopBits", &val))
+    {
+        if (val != 1 && val != 2)
+        {
+            SendError(400, "invalid stopBits", 5);
+            return;
+        }
+        s_portComm.stopBits = (uint8_t)val;
+    }
+
+    if (GetParamInt(isJson, "nodeId", &val))
+    {
+        if (val < 0 || val > 65535)
+        {
+            SendError(400, "invalid nodeId", 6);
+            return;
+        }
+        s_portComm.nodeId = (uint16_t)val;
+    }
+
+    if (GetParamStr(isJson, "ip", tok, sizeof(tok)) && (tok[0] != '\0'))
+    {
+        uint8_t parsedIp[4];
+        if (!ParseIpv4(tok, parsedIp))
+        {
+            SendError(400, "invalid ip", 7);
+            return;
+        }
+        memcpy(s_portComm.ip, parsedIp, 4U);
+    }
+
+    if (GetParamInt(isJson, "remotePort", &val))
+    {
+        if (val < 0 || val > 65535)
+        {
+            SendError(400, "invalid remotePort", 8);
+            return;
+        }
+        s_portComm.remotePort = (uint16_t)val;
+    }
+
+    if (GetParamInt(isJson, "localPort", &val))
+    {
+        if (val < 0 || val > 65535)
+        {
+            SendError(400, "invalid localPort", 9);
+            return;
+        }
+        s_portComm.localPort = (uint16_t)val;
+    }
+
+    if (GetParamStr(isJson, "ethMode", tok, sizeof(tok)))
+    {
+        uint8_t em = 0U;
+        if (!ParseEthModeStr(tok, &em))
+        {
+            SendError(400, "invalid ethMode", 10);
+            return;
+        }
+        s_portComm.ethMode = em;
+    }
+
+    res = EspClient_SetPortComm(&s_portComm);
+    if (res != ESP_CLI_OK)
+    {
+        if ((res == ESP_CLI_ERR_STATUS) &&
+            (EspClient_GetLastMcuStatus() == ESP_ST_ERR_ARG))
+        {
+            SendError(400, "rejected by STM32", (int)ESP_ST_ERR_ARG);
+            return;
+        }
+        SendSpiError(res);
+        return;
+    }
+
+    size_t pos = 0U;
+    s_jsonBuf[0] = '\0';
+    JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos,
+                "{\"ok\":true,\"port\":%u,\"savedToRam\":true}",
+                (unsigned)portIdx);
+    SendJson(200, s_jsonBuf);
+}
+
+static void HandlePostPortCmd(void)
+{
+    bool isJson = LoadPlainBody();
+    long portIdx = -1;
+    if (!GetParamInt(isJson, "port", &portIdx) ||
+        (portIdx < 0) || (portIdx >= WEB_TOTAL_PORTS))
+    {
+        SendError(400, "invalid port", 1);
+        return;
+    }
+
+    if (!GetParamStr(isJson, "cmd", s_cmdBuf, sizeof(s_cmdBuf)) || (s_cmdBuf[0] == '\0'))
+    {
+        SendError(400, "missing cmd", 2);
+        return;
+    }
+
+    char leStr[12];
+    const char *suffix = "\r\n";
+    if (GetParamStr(isJson, "lineEnding", leStr, sizeof(leStr)))
+    {
+        if (strcasecmp(leStr, "CR") == 0)
+        {
+            suffix = "\r";
+        }
+        else if (strcasecmp(leStr, "LF") == 0)
+        {
+            suffix = "\n";
+        }
+        else if (strcasecmp(leStr, "CRLF") == 0)
+        {
+            suffix = "\r\n";
+        }
+        else if (strcasecmp(leStr, "NONE") == 0)
+        {
+            suffix = "";
+        }
+        else
+        {
+            SendError(400, "invalid lineEnding", 3);
+            return;
+        }
+    }
+
+    size_t cmdLen = strlen(s_cmdBuf);
+    size_t sufLen = strlen(suffix);
+    if (cmdLen > ESP_CLIENT_CUSTOM_CMD_MAX)
+    {
+        cmdLen = ESP_CLIENT_CUSTOM_CMD_MAX;
+    }
+    for (size_t i = 0U; (i < sufLen) && (cmdLen < ESP_CLIENT_CUSTOM_CMD_MAX); i++)
+    {
+        s_cmdBuf[cmdLen++] = suffix[i];
+    }
+    s_cmdBuf[cmdLen] = '\0';
+
+    long timeoutArg = 500;
+    (void)GetParamInt(isJson, "timeoutMs", &timeoutArg);
+    if (timeoutArg <= 0)
+    {
+        timeoutArg = 500;
+    }
+    uint32_t timeoutMs = (uint32_t)timeoutArg;
+    if (timeoutMs > WEB_CMD_MAX_TIMEOUT_MS)
+    {
+        timeoutMs = WEB_CMD_MAX_TIMEOUT_MS;
+    }
+
+    uint32_t startMs = millis();
+    EspClientResult_t res = EspClient_PortCustomCmd((uint8_t)portIdx,
+                                                    (const uint8_t *)s_cmdBuf,
+                                                    (uint16_t)cmdLen,
+                                                    (uint16_t)timeoutMs);
+    if (res != ESP_CLI_OK)
+    {
+        if ((res == ESP_CLI_ERR_STATUS) &&
+            (EspClient_GetLastMcuStatus() == ESP_ST_ERR_BUSY))
+        {
+            SendError(409, "PORT_BUSY", (int)ESP_ST_ERR_BUSY);
+            return;
+        }
+        SendSpiError(res);
+        return;
+    }
+
+    uint8_t cmdStatus = ESP_CUSTOM_ST_PENDING;
+    uint16_t rspLen = 0U;
+    while ((uint32_t)(millis() - startMs) < timeoutMs)
+    {
+        delay(WEB_CMD_POLL_STEP_MS);
+        yield();
+        res = EspClient_GetLastCustomRsp((uint8_t)portIdx,
+                                         &cmdStatus,
+                                         s_cmdRspBuf,
+                                         ESP_CLIENT_CUSTOM_RSP_MAX,
+                                         &rspLen);
+        if (res != ESP_CLI_OK)
+        {
+            SendSpiError(res);
+            return;
+        }
+        if (cmdStatus != ESP_CUSTOM_ST_PENDING)
+        {
+            break;
+        }
+    }
+
+    uint32_t elapsedMs = (uint32_t)(millis() - startMs);
+    const char *stStr = "ERR";
+    if (cmdStatus == ESP_CUSTOM_ST_OK)
+    {
+        stStr = "OK";
+    }
+    else if ((cmdStatus == ESP_CUSTOM_ST_TIMEOUT) || (cmdStatus == ESP_CUSTOM_ST_PENDING))
+    {
+        stStr = "TIMEOUT";
+    }
+
+    size_t pos = 0U;
+    s_jsonBuf[0] = '\0';
+    JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos,
+                "{\"ok\":true,\"status\":\"%s\",\"rx\":", stStr);
+    JsonAppendEscapedBytes(s_jsonBuf, sizeof(s_jsonBuf), &pos, s_cmdRspBuf, rspLen);
+    JsonAppendf(s_jsonBuf, sizeof(s_jsonBuf), &pos,
+                ",\"elapsedMs\":%lu,\"savedToSd\":false}",
+                (unsigned long)elapsedMs);
+    SendJson(200, s_jsonBuf);
+}
+
 static void HandlePostWireless(void)
 {
     bool isJson = LoadPlainBody();
@@ -1153,6 +1598,9 @@ void WebServer_Init(void)
 
     s_server.on("/api/acq", HTTP_POST, HandlePostAcq);
     s_server.on("/api/port", HTTP_POST, HandlePostPort);
+    s_server.on("/api/port/comm", HTTP_GET, HandleGetPortComm);
+    s_server.on("/api/port/comm", HTTP_POST, HandlePostPortComm);
+    s_server.on("/api/port/cmd", HTTP_POST, HandlePostPortCmd);
     s_server.on("/api/wireless", HTTP_POST, HandlePostWireless);
     s_server.on("/api/rtc", HTTP_POST, HandlePostRtc);
     s_server.on("/api/alarms/clear", HTTP_POST, HandlePostClearAlarms);

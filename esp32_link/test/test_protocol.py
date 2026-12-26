@@ -332,6 +332,69 @@ def test_rtc_and_set_wireless_layouts() -> None:
     _assert(dec_hdr.payload_len == 4 and struct.unpack("<I", dec_payload)[0] == 42, "SET_WIRELESS_CONFIG RX mismatch")
 
 
+def test_port_comm_20b_le() -> None:
+    # 0x25U GET_PORT_COMM: TX 1 B (portIdx), RX 20 B LE
+    # 0x26U SET_PORT_COMM: TX 20 B LE, RX 0 B ACK
+    comm_fmt = "<BBIBBBHBHH4s"
+    _assert(struct.calcsize(comm_fmt) == 20, "PORT_COMM layout must be 20 bytes")
+
+    get_tx = struct.pack("<B", 9)
+    st, raw_get_tx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.GET_PORT_COMM, seq=0x50),
+        get_tx,
+    )
+    _assert(st == sim.EspStatus.OK, "encode GET_PORT_COMM TX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_get_tx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode GET_PORT_COMM TX failed")
+    _assert(dec_hdr.payload_len == 1 and dec_payload == get_tx, "GET_PORT_COMM TX mismatch")
+
+    ip_bytes = bytes((192, 168, 1, 50))
+    comm_payload = struct.pack(
+        comm_fmt,
+        9,          # portIdx (PORT_ETH)
+        4,          # transportMode (PORT_MODE_ETH_TCP)
+        115200,     # baud (u32 LE)
+        8,          # dataBits
+        1,          # parity (1='E')
+        2,          # stopBits
+        49,         # nodeId (u16 LE)
+        0,          # ethMode (0=TCP)
+        5020,       # remotePort (u16 LE)
+        5021,       # localPort (u16 LE)
+        ip_bytes,   # ip[4]
+    )
+    st, raw_get_rx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.RSP, cmd_id=sim.EspCmdId.GET_PORT_COMM, seq=0x50, status=sim.EspStatus.OK),
+        comm_payload,
+    )
+    _assert(st == sim.EspStatus.OK, "encode GET_PORT_COMM RX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_get_rx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode GET_PORT_COMM RX failed")
+    _assert(dec_hdr.payload_len == 20 and dec_payload == comm_payload, "GET_PORT_COMM RX mismatch")
+    _assert(
+        struct.unpack(comm_fmt, dec_payload) == (9, 4, 115200, 8, 1, 2, 49, 0, 5020, 5021, ip_bytes),
+        "GET_PORT_COMM unpack mismatch",
+    )
+
+    st, raw_set_tx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.CMD, cmd_id=sim.EspCmdId.SET_PORT_COMM, seq=0x51),
+        comm_payload,
+    )
+    _assert(st == sim.EspStatus.OK, "encode SET_PORT_COMM TX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_set_tx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode SET_PORT_COMM TX failed")
+    _assert(dec_hdr.payload_len == 20 and dec_payload == comm_payload, "SET_PORT_COMM TX mismatch")
+
+    st, raw_set_rx = sim.encode_frame(
+        sim.EspFrameHdr(type=sim.EspFrameType.RSP, cmd_id=sim.EspCmdId.SET_PORT_COMM, seq=0x51, status=sim.EspStatus.OK),
+        b"",
+    )
+    _assert(st == sim.EspStatus.OK, "encode SET_PORT_COMM RX failed")
+    dec_st, dec_hdr, dec_payload = sim.decode_frame(raw_set_rx)
+    _assert(dec_st == sim.EspStatus.OK and dec_hdr is not None, "decode SET_PORT_COMM RX failed")
+    _assert(dec_hdr.payload_len == 0 and dec_payload == b"", "SET_PORT_COMM RX mismatch")
+
+
 def main() -> int:
     tests = [
         ("crc16_vector", test_crc16_vector),
@@ -343,6 +406,7 @@ def main() -> int:
         ("alarms_drivers_config_layouts", test_alarms_drivers_config_layouts),
         ("wireless_sync_and_devices_layouts", test_wireless_sync_and_devices_layouts),
         ("rtc_and_set_wireless_layouts", test_rtc_and_set_wireless_layouts),
+        ("port_comm_20b_le", test_port_comm_20b_le),
     ]
     for name, fn in tests:
         fn()

@@ -75,6 +75,8 @@ class EspCmdId(IntEnum):
     GET_RTC = 0x22
     SET_RTC = 0x23
     SET_WIRELESS_CONFIG = 0x24
+    GET_PORT_COMM = 0x25
+    SET_PORT_COMM = 0x26
 
 
 class EspStatus(IntEnum):

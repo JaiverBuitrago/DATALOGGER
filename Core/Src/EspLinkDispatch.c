@@ -1,12 +1,14 @@
 #include "EspLinkDispatch.h"
 
 #include "AlarmManager.h"
+#include "APIDriver.h"
 #include "AppConfig.h"
 #include "AppCore.h"
 #include "ConfigNvm.h"
 #include "DriverCatalog.h"
 #include "EspLink.h"
 #include "PortManager.h"
+#include "ThermoDriver.h"
 #include "data_security.h"
 #include "main.h"
 #include "rtc_service.h"
@@ -463,6 +465,159 @@ static void HandleGetLastCustomRsp(const EspFrameHdr_t *reqHdr,
 
     rspHdr->status = (uint8_t)ESP_ST_OK;
     rspHdr->payloadLen = (uint16_t)(3U + rspLen);
+}
+
+#define ESP_PORT_COMM_LEN (20U)
+
+static void HandleGetPortComm(const EspFrameHdr_t *reqHdr,
+                              const uint8_t *reqPayload,
+                              EspFrameHdr_t *rspHdr,
+                              uint8_t *rspPayload,
+                              uint16_t rspCap)
+{
+    AppPortConfig_t portCfg;
+    PortCommParams_t comm;
+    uint8_t portIdx;
+    uint8_t ethMode;
+
+    if ((reqPayload == NULL) || (reqHdr->payloadLen < 1U))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    if ((rspPayload == NULL) || (rspCap < ESP_PORT_COMM_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    portIdx = reqPayload[0];
+    if (portIdx >= TOTAL_PORTS)
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    if (!AppConfig_GetPort((PortIndex_t)portIdx, &portCfg) ||
+        !PortManager_GetPortComm(portIdx, &comm))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    ethMode = (portCfg.transportMode == PORT_MODE_ETH_UDP) ? 1U : 0U;
+
+    rspPayload[0] = portIdx;
+    rspPayload[1] = (uint8_t)portCfg.transportMode;
+    WriteU32LE(&rspPayload[2], comm.baud);
+    rspPayload[6] = comm.dataBits;
+    rspPayload[7] = comm.parity;
+    rspPayload[8] = comm.stopBits;
+    WriteU16LE(&rspPayload[9], portCfg.nodeId);
+    rspPayload[11] = ethMode;
+    WriteU16LE(&rspPayload[12], portCfg.ethEndpoint.remotePort);
+    WriteU16LE(&rspPayload[14], portCfg.ethEndpoint.localPort);
+    memcpy(&rspPayload[16], portCfg.ethEndpoint.remoteIp, 4U);
+
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = ESP_PORT_COMM_LEN;
+}
+
+static void HandleSetPortComm(const EspFrameHdr_t *reqHdr,
+                              const uint8_t *reqPayload,
+                              EspFrameHdr_t *rspHdr)
+{
+    AppPortConfig_t *pc;
+    PortCommParams_t comm;
+    const DriverCatalogEntry_t *entry;
+    uint8_t portIdx;
+    uint32_t baud;
+    uint8_t dataBits;
+    uint8_t parity;
+    uint8_t stopBits;
+    uint16_t nodeId;
+    uint8_t ethMode;
+    uint16_t remotePort;
+    uint16_t localPort;
+
+    if ((reqPayload == NULL) || (reqHdr->payloadLen < ESP_PORT_COMM_LEN))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_LEN;
+        return;
+    }
+
+    portIdx    = reqPayload[0];
+    baud       = ReadU32LE(&reqPayload[2]);
+    dataBits   = reqPayload[6];
+    parity     = reqPayload[7];
+    stopBits   = reqPayload[8];
+    nodeId     = ReadU16LE(&reqPayload[9]);
+    ethMode    = reqPayload[11];
+    remotePort = ReadU16LE(&reqPayload[12]);
+    localPort  = ReadU16LE(&reqPayload[14]);
+
+    if ((portIdx >= TOTAL_PORTS) ||
+        (baud < 1200U) || (baud > 921600U) ||
+        ((dataBits != 7U) && (dataBits != 8U)) ||
+        (parity > 2U) ||
+        ((stopBits != 1U) && (stopBits != 2U)) ||
+        (ethMode > 1U))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    pc = &AppConfig_GetMutable()->ports[portIdx];
+    if ((pc->driverId >= DRIVER_ID_THERMO_42C) &&
+        (pc->driverId <= DRIVER_ID_THERMO_49I) &&
+        (nodeId > 127U))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_ARG;
+        return;
+    }
+
+    comm.baud     = baud;
+    comm.dataBits = dataBits;
+    comm.parity   = parity;
+    comm.stopBits = stopBits;
+
+    if (!PortManager_SetPortComm(portIdx, &comm))
+    {
+        rspHdr->status = (uint8_t)ESP_ST_ERR_INTERNAL;
+        return;
+    }
+
+    pc->nodeId = nodeId;
+    entry = DriverCatalog_GetEntry(pc->driverId);
+    if ((entry != NULL) && ((entry->caps & DRV_CAP_CUSTOM_NODE_ID) != 0U))
+    {
+        pc->useCustomNodeId = (nodeId != entry->defaultNodeId);
+        if ((pc->driverId >= DRIVER_ID_THERMO_42C) &&
+            (pc->driverId <= DRIVER_ID_THERMO_49I))
+        {
+            ThermoDriver_SetPortDeviceId(portIdx, (uint8_t)nodeId);
+        }
+        else if ((pc->driverId >= DRIVER_ID_API_400A) &&
+                 (pc->driverId <= DRIVER_ID_API_101A))
+        {
+            APIDriver_SetPortDeviceId(portIdx, nodeId);
+        }
+    }
+
+    memcpy(pc->ethEndpoint.remoteIp, &reqPayload[16], 4U);
+    pc->ethEndpoint.remotePort = remotePort;
+    pc->ethEndpoint.localPort  = localPort;
+
+    if (portIdx == (uint8_t)PORT_ETH)
+    {
+        pc->transportMode = (ethMode == 1U) ? PORT_MODE_ETH_UDP : PORT_MODE_ETH_TCP;
+        PortManager_ConfigureTransport(PORT_ETH, pc->transportMode, NULL, 0U);
+        PortManager_ConfigureEthEndpoint(PORT_ETH, &pc->ethEndpoint);
+    }
+
+    rspHdr->status = (uint8_t)ESP_ST_OK;
+    rspHdr->payloadLen = 0U;
 }
 
 static void HandleWirelessSync(const EspFrameHdr_t *reqHdr,
@@ -934,6 +1089,14 @@ void EspLink_DispatchHook(const EspFrameHdr_t *reqHdr,
 
         case ESP_CMD_SET_WIRELESS_CONFIG:
             HandleSetWirelessConfig(reqHdr, reqPayload, rspHdr, rspPayload, rspCap);
+            break;
+
+        case ESP_CMD_GET_PORT_COMM:
+            HandleGetPortComm(reqHdr, reqPayload, rspHdr, rspPayload, rspCap);
+            break;
+
+        case ESP_CMD_SET_PORT_COMM:
+            HandleSetPortComm(reqHdr, reqPayload, rspHdr);
             break;
 
         default:

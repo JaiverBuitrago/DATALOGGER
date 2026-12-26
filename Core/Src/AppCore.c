@@ -481,6 +481,10 @@ void AppCore_Process(void)
     {
         PortManager_Process();
     }
+    else
+    {
+        PortManager_ProcessCustomCmd();
+    }
 
     if (s_usbPortActive && !(currentAcquisitionState && sdReady))
     {

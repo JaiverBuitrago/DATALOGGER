@@ -117,6 +117,20 @@ bool PortManager_GetPortSnapshot(
 
 void PortManager_Process(void);
 
+void PortManager_ProcessCustomCmd(void);
+
+typedef struct
+{
+    uint32_t baud;
+    uint8_t  dataBits;   /* 7 or 8 */
+    uint8_t  parity;     /* 0='N', 1='E', 2='O' */
+    uint8_t  stopBits;   /* 1 or 2 */
+} PortCommParams_t;
+
+bool PortManager_GetPortComm(uint8_t portIdx, PortCommParams_t *out);
+
+bool PortManager_SetPortComm(uint8_t portIdx, const PortCommParams_t *params);
+
 #define PORT_CUSTOM_CMD_MAX_LEN  (64U)
 #define PORT_CUSTOM_RSP_MAX_LEN  (128U)
 

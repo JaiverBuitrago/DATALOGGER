@@ -83,7 +83,9 @@ typedef enum
     ESP_CMD_WIRELESS_DEVICES    = 0x21U,
     ESP_CMD_GET_RTC             = 0x22U,
     ESP_CMD_SET_RTC             = 0x23U,
-    ESP_CMD_SET_WIRELESS_CONFIG = 0x24U
+    ESP_CMD_SET_WIRELESS_CONFIG = 0x24U,
+    ESP_CMD_GET_PORT_COMM       = 0x25U,
+    ESP_CMD_SET_PORT_COMM       = 0x26U
 } EspCmdId_t;
 
 typedef enum

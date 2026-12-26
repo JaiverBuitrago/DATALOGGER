@@ -262,6 +262,65 @@ typedef struct
 
 static PortCustomCmdSlot_t s_customCmd;
 
+typedef struct
+{
+    bool             valid;
+    PortCommParams_t params;
+} PortCommOverride_t;
+
+static PortCommOverride_t s_portCommOverride[TOTAL_PORTS];
+
+static uint32_t PortManager_EncodeHalWordLength(uint8_t dataBits, uint8_t parity)
+{
+    if (parity != 0U)
+    {
+        return (dataBits == 7U) ? UART_WORDLENGTH_8B : UART_WORDLENGTH_9B;
+    }
+
+    return (dataBits == 7U) ? UART_WORDLENGTH_7B : UART_WORDLENGTH_8B;
+}
+
+static uint8_t PortManager_DecodeDataBits(uint32_t wordLength, uint32_t halParity)
+{
+    if (halParity != UART_PARITY_NONE)
+    {
+        if (wordLength == UART_WORDLENGTH_8B)
+        {
+            return 7U;
+        }
+        return 8U;
+    }
+
+    return (wordLength == UART_WORDLENGTH_7B) ? 7U : 8U;
+}
+
+static uint8_t PortManager_DecodeParity(uint32_t halParity)
+{
+    if (halParity == UART_PARITY_EVEN)
+    {
+        return 1U;
+    }
+    if (halParity == UART_PARITY_ODD)
+    {
+        return 2U;
+    }
+    return 0U;
+}
+
+static uint8_t PortManager_DecodeStopBits(uint32_t halStopBits)
+{
+    return (halStopBits == UART_STOPBITS_2) ? 2U : 1U;
+}
+
+static void PortManager_ApplyUsbCommParams(const PortCommParams_t *params)
+{
+    uint32_t stopBits = (params->stopBits == 2U) ? 2U : 0U;
+    uint32_t parity   = (params->parity == 1U) ? 2U
+                      : ((params->parity == 2U) ? 1U : 0U);
+
+    UsbTransport_ConfigureLine(params->baud, (uint32_t)params->dataBits, stopBits, parity);
+}
+
 static CommandRuntime_t *PortManager_GetCurrentRuntime(
     PortContainer_t *port
 )
@@ -722,10 +781,24 @@ static bool UartTransport_Init(
 
     if (!sharesUart)
     {
-        huart->Init.BaudRate   = driver->baudRate;
-        huart->Init.WordLength = driver->wordLength;
-        huart->Init.StopBits   = driver->stopBits;
-        huart->Init.Parity     = driver->parity;
+        uint8_t portIdx = (uint8_t)(port - &ports[0]);
+
+        if ((portIdx < TOTAL_PORTS) && s_portCommOverride[portIdx].valid)
+        {
+            const PortCommParams_t *ov = &s_portCommOverride[portIdx].params;
+            huart->Init.BaudRate   = ov->baud;
+            huart->Init.WordLength = PortManager_EncodeHalWordLength(ov->dataBits, ov->parity);
+            huart->Init.StopBits   = (ov->stopBits == 2U) ? UART_STOPBITS_2 : UART_STOPBITS_1;
+            huart->Init.Parity     = (ov->parity == 1U) ? UART_PARITY_EVEN
+                                   : ((ov->parity == 2U) ? UART_PARITY_ODD : UART_PARITY_NONE);
+        }
+        else
+        {
+            huart->Init.BaudRate   = driver->baudRate;
+            huart->Init.WordLength = driver->wordLength;
+            huart->Init.StopBits   = driver->stopBits;
+            huart->Init.Parity     = driver->parity;
+        }
 
         if (HAL_UART_Init(huart) != HAL_OK)
         {
@@ -939,6 +1012,16 @@ static bool UsbPort_Init(
     if (driver == NULL)
     {
         return false;
+    }
+
+    if (port != NULL)
+    {
+        uint8_t portIdx = (uint8_t)(port - &ports[0]);
+        if ((portIdx < TOTAL_PORTS) && s_portCommOverride[portIdx].valid)
+        {
+            PortManager_ApplyUsbCommParams(&s_portCommOverride[portIdx].params);
+            return true;
+        }
     }
 
     if (driver->wordLength == UART_WORDLENGTH_7B)
@@ -3275,5 +3358,162 @@ bool PortManager_GetLastCustomRsp(
     }
 
     *outLen = copyLen;
+    return true;
+}
+
+void PortManager_ProcessCustomCmd(void)
+{
+    PortContainer_t *port;
+    uint32_t currentTime;
+
+    if (!s_customCmd.pending && !s_customCmd.inFlight)
+    {
+        return;
+    }
+
+    if (s_customCmd.portIdx >= TOTAL_PORTS)
+    {
+        s_customCmd.pending   = false;
+        s_customCmd.inFlight  = false;
+        s_customCmd.hasResult = true;
+        s_customCmd.status    = PORT_CUSTOM_ST_ERROR;
+        s_customCmd.rspLen    = 0U;
+        return;
+    }
+
+    port = &ports[s_customCmd.portIdx];
+    if (port->state == PORT_OFF)
+    {
+        s_customCmd.pending   = false;
+        s_customCmd.inFlight  = false;
+        s_customCmd.hasResult = true;
+        s_customCmd.status    = PORT_CUSTOM_ST_ERROR;
+        s_customCmd.rspLen    = 0U;
+        return;
+    }
+
+    currentTime = HAL_GetTick();
+
+    if ((port->transportOps != NULL) && (port->transportOps->Poll != NULL))
+    {
+        port->transportOps->Poll(port, currentTime);
+    }
+
+    PortManager_ProcessPort(port, currentTime);
+}
+
+bool PortManager_GetPortComm(uint8_t portIdx, PortCommParams_t *out)
+{
+    if ((portIdx >= TOTAL_PORTS) || (out == NULL))
+    {
+        return false;
+    }
+
+    if (s_portCommOverride[portIdx].valid)
+    {
+        *out = s_portCommOverride[portIdx].params;
+        return true;
+    }
+
+    if (ports[portIdx].driver != NULL)
+    {
+        const SensorDriver_t *drv = ports[portIdx].driver;
+        out->baud     = (drv->baudRate != 0U) ? drv->baudRate : 9600U;
+        out->dataBits = PortManager_DecodeDataBits(drv->wordLength, drv->parity);
+        out->parity   = PortManager_DecodeParity(drv->parity);
+        out->stopBits = PortManager_DecodeStopBits(drv->stopBits);
+        return true;
+    }
+
+    if (portUarts[portIdx] != NULL)
+    {
+        const UART_HandleTypeDef *huart = portUarts[portIdx];
+        out->baud     = (huart->Init.BaudRate != 0U) ? huart->Init.BaudRate : 9600U;
+        out->dataBits = PortManager_DecodeDataBits(huart->Init.WordLength, huart->Init.Parity);
+        out->parity   = PortManager_DecodeParity(huart->Init.Parity);
+        out->stopBits = PortManager_DecodeStopBits(huart->Init.StopBits);
+        return true;
+    }
+
+    out->baud     = 9600U;
+    out->dataBits = 8U;
+    out->parity   = 0U;
+    out->stopBits = 1U;
+    return true;
+}
+
+bool PortManager_SetPortComm(uint8_t portIdx, const PortCommParams_t *params)
+{
+    if ((portIdx >= TOTAL_PORTS) || (params == NULL))
+    {
+        return false;
+    }
+
+    if ((params->baud < 1200U) || (params->baud > 921600U) ||
+        ((params->dataBits != 7U) && (params->dataBits != 8U)) ||
+        (params->parity > 2U) ||
+        ((params->stopBits != 1U) && (params->stopBits != 2U)))
+    {
+        return false;
+    }
+
+    if ((ports[portIdx].transportMode == PORT_MODE_USB_CDC) || (portIdx == (uint8_t)PORT_USB))
+    {
+        PortManager_ApplyUsbCommParams(params);
+    }
+    else
+    {
+        UART_HandleTypeDef *huart = (ports[portIdx].huart != NULL)
+            ? ports[portIdx].huart
+            : portUarts[portIdx];
+
+        if (huart != NULL)
+        {
+            for (uint8_t i = 0U; i < TOTAL_PORTS; i++)
+            {
+                PortContainer_t *p = &ports[i];
+                if ((p->huart == huart) && (p->state != PORT_OFF))
+                {
+                    PortManager_SetRs485De(p, false);
+                    if ((p->state != PORT_IDLE) || p->txActive || p->rxDmaActive)
+                    {
+                        if (!PortManager_AbortTransaction(p))
+                        {
+                            return false;
+                        }
+                        PortManager_ReleaseCommand(p);
+                    }
+                }
+            }
+
+            if ((huart->gState != HAL_UART_STATE_READY) ||
+                (huart->RxState != HAL_UART_STATE_READY))
+            {
+                if (HAL_UART_Abort(huart) != HAL_OK)
+                {
+                    return false;
+                }
+            }
+
+            huart->Init.BaudRate   = params->baud;
+            huart->Init.WordLength = PortManager_EncodeHalWordLength(params->dataBits, params->parity);
+            huart->Init.StopBits   = (params->stopBits == 2U) ? UART_STOPBITS_2 : UART_STOPBITS_1;
+            huart->Init.Parity     = (params->parity == 1U) ? UART_PARITY_EVEN
+                                   : ((params->parity == 2U) ? UART_PARITY_ODD : UART_PARITY_NONE);
+
+            if (HAL_UART_Init(huart) != HAL_OK)
+            {
+                return false;
+            }
+
+            if (HAL_UARTEx_DisableFifoMode(huart) != HAL_OK)
+            {
+                return false;
+            }
+        }
+    }
+
+    s_portCommOverride[portIdx].valid  = true;
+    s_portCommOverride[portIdx].params = *params;
     return true;
 }

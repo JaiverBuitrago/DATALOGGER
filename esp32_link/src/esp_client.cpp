@@ -31,6 +31,14 @@ static uint32_t ReadU32Le(const uint8_t *src)
            ((uint32_t)src[3] << 24U);
 }
 
+static void WriteU32Le(uint8_t *dst, uint32_t val)
+{
+    dst[0] = (uint8_t)(val & 0xFFU);
+    dst[1] = (uint8_t)((val >> 8U) & 0xFFU);
+    dst[2] = (uint8_t)((val >> 16U) & 0xFFU);
+    dst[3] = (uint8_t)((val >> 24U) & 0xFFU);
+}
+
 static EspClientResult_t Exchange(uint8_t cmdId,
                                   const uint8_t *txPayload,
                                   uint16_t txLen,
@@ -426,14 +434,6 @@ EspClientResult_t EspClient_GetConfig(EspConfigPayload_t *out)
     return ESP_CLI_OK;
 }
 
-static void WriteU32Le(uint8_t *dst, uint32_t val)
-{
-    dst[0] = (uint8_t)(val & 0xFFU);
-    dst[1] = (uint8_t)((val >> 8U) & 0xFFU);
-    dst[2] = (uint8_t)((val >> 16U) & 0xFFU);
-    dst[3] = (uint8_t)((val >> 24U) & 0xFFU);
-}
-
 EspClientResult_t EspClient_WirelessSync(const EspWirelessSyncReq_t *req,
                                          EspWirelessCfgRsp_t *outCfg)
 {
@@ -815,4 +815,162 @@ EspClientResult_t EspClient_SetWirelessConfig(const EspWirelessSetReq_t *req,
     }
 
     return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_PortCustomCmd(uint8_t portIdx,
+                                          const uint8_t *cmd,
+                                          uint16_t cmdLen,
+                                          uint16_t timeoutMs)
+{
+    uint8_t txBuf[3U + ESP_CLIENT_CUSTOM_CMD_MAX];
+
+    if ((cmd == NULL) || (cmdLen == 0U) || (cmdLen > ESP_CLIENT_CUSTOM_CMD_MAX))
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    txBuf[0] = portIdx;
+    WriteU16Le(&txBuf[1], timeoutMs);
+    (void)memcpy(&txBuf[3], cmd, cmdLen);
+
+    return Exchange((uint8_t)ESP_CMD_PORT_CUSTOM_CMD,
+                    txBuf,
+                    (uint16_t)(3U + cmdLen),
+                    NULL,
+                    0U,
+                    NULL);
+}
+
+EspClientResult_t EspClient_GetLastCustomRsp(uint8_t portIdx,
+                                             uint8_t *outStatus,
+                                             uint8_t *outBuf,
+                                             uint16_t outCap,
+                                             uint16_t *outLen)
+{
+    uint8_t txBuf[1];
+    uint8_t rxBuf[3U + ESP_CLIENT_CUSTOM_RSP_MAX];
+    uint16_t gotLen = 0U;
+    uint16_t rspLen;
+    uint16_t copyLen;
+    EspClientResult_t res;
+
+    if ((outStatus == NULL) || (outLen == NULL) || ((outCap > 0U) && (outBuf == NULL)))
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    *outStatus = ESP_CUSTOM_ST_NONE;
+    *outLen = 0U;
+
+    txBuf[0] = portIdx;
+    (void)memset(rxBuf, 0, sizeof(rxBuf));
+
+    res = Exchange((uint8_t)ESP_CMD_GET_LAST_CUSTOM_RSP,
+                   txBuf,
+                   1U,
+                   rxBuf,
+                   (uint16_t)sizeof(rxBuf),
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (gotLen < 3U)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    *outStatus = rxBuf[0];
+    rspLen = ReadU16Le(&rxBuf[1]);
+    if ((uint32_t)rspLen + 3U > (uint32_t)gotLen)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    copyLen = (rspLen > outCap) ? outCap : rspLen;
+    if ((copyLen > 0U) && (outBuf != NULL))
+    {
+        (void)memcpy(outBuf, &rxBuf[3], copyLen);
+    }
+
+    *outLen = copyLen;
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_GetPortComm(uint8_t portIdx, EspPortComm_t *out)
+{
+    uint8_t txBuf[1];
+    uint8_t rxBuf[ESP_CLIENT_PORT_COMM_LEN];
+    uint16_t gotLen = 0U;
+    EspClientResult_t res;
+
+    if (out == NULL)
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    txBuf[0] = portIdx;
+    (void)memset(rxBuf, 0, sizeof(rxBuf));
+
+    res = Exchange((uint8_t)ESP_CMD_GET_PORT_COMM,
+                   txBuf,
+                   1U,
+                   rxBuf,
+                   (uint16_t)sizeof(rxBuf),
+                   &gotLen);
+    if (res != ESP_CLI_OK)
+    {
+        return res;
+    }
+
+    if (gotLen != ESP_CLIENT_PORT_COMM_LEN)
+    {
+        s_stats.proto_err++;
+        return ESP_CLI_ERR_LEN;
+    }
+
+    out->portIdx       = rxBuf[0];
+    out->transportMode = rxBuf[1];
+    out->baud          = ReadU32Le(&rxBuf[2]);
+    out->dataBits      = rxBuf[6];
+    out->parity        = rxBuf[7];
+    out->stopBits      = rxBuf[8];
+    out->nodeId        = ReadU16Le(&rxBuf[9]);
+    out->ethMode       = rxBuf[11];
+    out->remotePort    = ReadU16Le(&rxBuf[12]);
+    out->localPort     = ReadU16Le(&rxBuf[14]);
+    (void)memcpy(out->ip, &rxBuf[16], 4U);
+    return ESP_CLI_OK;
+}
+
+EspClientResult_t EspClient_SetPortComm(const EspPortComm_t *cfg)
+{
+    uint8_t txBuf[ESP_CLIENT_PORT_COMM_LEN];
+
+    if (cfg == NULL)
+    {
+        return ESP_CLI_ERR_ARG;
+    }
+
+    txBuf[0] = cfg->portIdx;
+    txBuf[1] = cfg->transportMode;
+    WriteU32Le(&txBuf[2], cfg->baud);
+    txBuf[6] = cfg->dataBits;
+    txBuf[7] = cfg->parity;
+    txBuf[8] = cfg->stopBits;
+    WriteU16Le(&txBuf[9], cfg->nodeId);
+    txBuf[11] = cfg->ethMode;
+    WriteU16Le(&txBuf[12], cfg->remotePort);
+    WriteU16Le(&txBuf[14], cfg->localPort);
+    (void)memcpy(&txBuf[16], cfg->ip, 4U);
+
+    return Exchange((uint8_t)ESP_CMD_SET_PORT_COMM,
+                    txBuf,
+                    (uint16_t)sizeof(txBuf),
+                    NULL,
+                    0U,
+                    NULL);
 }
